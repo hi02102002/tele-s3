@@ -1,0 +1,16 @@
+services:
+  tele-s3:
+    build: .
+    restart: unless-stopped
+    stop_grace_period: 3m
+    env_file:
+      - .env
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    volumes:
+      - tele-s3-data:/app/data
+    environment:
+      DATABASE_PATH: /app/data/pglite
+
+volumes:
+  tele-s3-data:

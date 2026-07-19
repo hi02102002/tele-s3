@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TeleS3 API Tester</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", sans-serif;
+        background: #f4f7fb;
+        color: #14213d;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+      }
+
+      main {
+        width: min(1100px, calc(100% - 32px));
+        margin: 32px auto;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(28px, 5vw, 44px);
+        letter-spacing: -0.04em;
+      }
+
+      .subtitle {
+        margin: 8px 0 24px;
+        color: #596780;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        padding: 20px;
+        border: 1px solid #dce3ee;
+        border-radius: 16px;
+        background: #fff;
+        box-shadow: 0 8px 28px rgb(33 50 84 / 7%);
+      }
+
+      .card h2 {
+        margin: 0 0 16px;
+        font-size: 18px;
+      }
+
+      .fields {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      label {
+        display: grid;
+        gap: 6px;
+        color: #4f5d75;
+        font-size: 13px;
+        font-weight: 650;
+      }
+
+      label.wide {
+        grid-column: 1 / -1;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        border: 1px solid #cdd6e5;
+        border-radius: 10px;
+        padding: 10px 12px;
+        background: #fbfcfe;
+        color: #14213d;
+        font: inherit;
+        outline: none;
+      }
+
+      input:focus,
+      textarea:focus {
+        border-color: #3478f6;
+        box-shadow: 0 0 0 3px rgb(52 120 246 / 14%);
+      }
+
+      textarea {
+        min-height: 90px;
+        resize: vertical;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 16px;
+      }
+
+      button,
+      .download {
+        border: 0;
+        border-radius: 10px;
+        padding: 10px 14px;
+        background: #e9eef8;
+        color: #24334f;
+        font: inherit;
+        font-weight: 700;
+        cursor: pointer;
+        text-decoration: none;
+      }
+
+      button.primary {
+        background: #2563eb;
+        color: #fff;
+      }
+
+      button.danger {
+        background: #fee7e7;
+        color: #b42318;
+      }
+
+      button:disabled {
+        cursor: wait;
+        opacity: 0.55;
+      }
+
+      .notice {
+        margin-top: 16px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #fff8df;
+        color: #6f5400;
+        font-size: 13px;
+      }
+
+      .console {
+        margin-top: 16px;
+      }
+
+      .console-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 10px;
+      }
+
+      pre {
+        min-height: 260px;
+        max-height: 520px;
+        margin: 0;
+        overflow: auto;
+        border-radius: 14px;
+        padding: 16px;
+        background: #101827;
+        color: #dbeafe;
+        font:
+          13px/1.55 "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      #downloadLink[hidden] {
+        display: none;
+      }
+
+      @media (max-width: 760px) {
+        main {
+          width: min(100% - 20px, 1100px);
+          margin: 20px auto;
+        }
+
+        .grid,
+        .fields {
+          grid-template-columns: 1fr;
+        }
+
+        label.wide {
+          grid-column: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>TeleS3 API Tester</h1>
+      <p class="subtitle">
+        Test trực tiếp S3 API bằng AWS Signature V4, không cần AWS CLI.
+      </p>
+
+      <section class="card">
+        <h2>Thông tin kết nối</h2>
+        <div class="fields">
+          <label>
+            Access key
+            <input id="accessKey" value="tele-s3" autocomplete="off" />
+          </label>
+          <label>
+            Region
+            <input id="region" value="us-east-1" />
+          </label>
+          <label class="wide">
+            Secret key
+            <input
+              id="secretKey"
+              type="password"
+              placeholder="Nhập S3_SECRET_KEY trong .env"
+              autocomplete="off"
+            />
+          </label>
+        </div>
+        <div class="actions">
+          <button data-action="health">Health</button>
+          <button data-action="list-buckets">List buckets</button>
+        </div>
+        <div class="notice">
+          Secret chỉ nằm trong ô nhập và bộ nhớ của trang, không được lưu vào
+          localStorage. Hãy mở trang bằng localhost hoặc HTTPS để Web Crypto hoạt
+          động.
+        </div>
+      </section>
+
+      <div class="grid" style="margin-top: 16px">
+        <section class="card">
+          <h2>Bucket</h2>
+          <div class="fields">
+            <label class="wide">
+              Bucket name
+              <input id="bucket" value="tele-s3-test" />
+            </label>
+            <label class="wide">
+              Prefix khi list
+              <input id="prefix" placeholder="folder/" />
+            </label>
+          </div>
+          <div class="actions">
+            <button class="primary" data-action="create-bucket">
+              Create bucket
+            </button>
+            <button data-action="list-objects">List objects</button>
+            <button class="danger" data-action="delete-bucket">
+              Delete bucket
+            </button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Object</h2>
+          <div class="fields">
+            <label class="wide">
+              Object key
+              <input id="objectKey" value="hello.txt" />
+            </label>
+            <label class="wide">
+              Chọn file, hoặc để trống và dùng nội dung bên dưới
+              <input id="file" type="file" />
+            </label>
+            <label class="wide">
+              Nội dung text
+              <textarea id="textBody">Hello from TeleS3 API Tester!</textarea>
+            </label>
+          </div>
+          <div class="actions">
+            <button class="primary" data-action="put-object">Upload</button>
+            <button data-action="head-object">HEAD</button>
+            <button data-action="get-object">Download</button>
+            <button class="danger" data-action="delete-object">
+              Delete object
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <section class="card console">
+        <div class="console-header">
+          <h2 style="margin: 0">Response</h2>
+          <div class="actions" style="margin: 0">
+            <a id="downloadLink" class="download" hidden>Save downloaded file</a>
+            <button id="clearOutput">Clear</button>
+          </div>
+        </div>
+        <pre id="output">Sẵn sàng.</pre>
+      </section>
+    </main>
+
+    <script>
+      const encoder = new TextEncoder();
+      const output = document.querySelector("#output");
+      const downloadLink = document.querySelector("#downloadLink");
+      let currentObjectUrl = null;
+
+      const field = (id) => document.querySelector(`#${id}`).value;
+
+      function awsEncode(value) {
+        return encodeURIComponent(value).replace(/[!'()*]/g, (character) =>
+          `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+      }
+
+      function bucketPath() {
+        const bucket = field("bucket").trim();
+        if (!bucket) throw new Error("Bucket name không được để trống.");
+        return `/${awsEncode(bucket)}`;
+      }
+
+      function objectPath() {
+        const key = field("objectKey");
+        if (!key) throw new Error("Object key không được để trống.");
+        return `${bucketPath()}/${key.split("/").map(awsEncode).join("/")}`;
+      }
+
+      function toHex(bytes) {
+        return Array.from(new Uint8Array(bytes))
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+      }
+
+      async function sha256(bytes) {
+        return crypto.subtle.digest("SHA-256", bytes);
+      }
+
+      async function hmac(key, value) {
+        const cryptoKey = await crypto.subtle.importKey(
+          "raw",
+          key,
+          { name: "HMAC", hash: "SHA-256" },
+          false,
+          ["sign"],
+        );
+        return crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(value));
+      }
+
+      function canonicalQuery(entries) {
+        return entries
+          .map(([name, value]) => [awsEncode(name), awsEncode(value)])
+          .sort(([leftName, leftValue], [rightName, rightValue]) => {
+            if (leftName === rightName) {
+              return leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0;
+            }
+            return leftName < rightName ? -1 : 1;
+          })
+          .map(([name, value]) => `${name}=${value}`)
+          .join("&");
+      }
+
+      async function signedRequest(
+        method,
+        path,
+        { query = [], body = null, contentType = null } = {},
+      ) {
+        if (!crypto.subtle) {
+          throw new Error("Web Crypto không khả dụng. Hãy dùng localhost hoặc HTTPS.");
+        }
+
+        const accessKey = field("accessKey").trim();
+        const secretKey = field("secretKey");
+        const region = field("region").trim();
+        if (!accessKey || !secretKey || !region) {
+          throw new Error("Access key, secret key và region là bắt buộc.");
+        }
+
+        const bodyBytes =
+          body === null
+            ? new Uint8Array()
+            : body instanceof Uint8Array
+              ? body
+              : new Uint8Array(body);
+        const payloadHash = toHex(await sha256(bodyBytes));
+        const now = new Date();
+        const amzDate = now
+          .toISOString()
+          .replace(/[:-]|\.\d{3}/g, "");
+        const dateStamp = amzDate.slice(0, 8);
+        const scope = `${dateStamp}/${region}/s3/aws4_request`;
+        const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+        const queryString = canonicalQuery(query);
+        const canonicalHeaders =
+          `host:${location.host}\n` +
+          `x-amz-content-sha256:${payloadHash}\n` +
+          `x-amz-date:${amzDate}\n`;
+        const canonicalRequest = [
+          method,
+          path,
+          queryString,
+          canonicalHeaders,
+          signedHeaders,
+          payloadHash,
+        ].join("\n");
+        const stringToSign = [
+          "AWS4-HMAC-SHA256",
+          amzDate,
+          scope,
+          toHex(await sha256(encoder.encode(canonicalRequest))),
+        ].join("\n");
+
+        const dateKey = await hmac(
+          encoder.encode(`AWS4${secretKey}`),
+          dateStamp,
+        );
+        const regionKey = await hmac(dateKey, region);
+        const serviceKey = await hmac(regionKey, "s3");
+        const signingKey = await hmac(serviceKey, "aws4_request");
+        const signature = toHex(await hmac(signingKey, stringToSign));
+        const headers = {
+          authorization:
+            `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, ` +
+            `SignedHeaders=${signedHeaders}, Signature=${signature}`,
+          "x-amz-content-sha256": payloadHash,
+          "x-amz-date": amzDate,
+        };
+        if (contentType) headers["content-type"] = contentType;
+
+        const url = queryString ? `${path}?${queryString}` : path;
+        return fetch(url, {
+          method,
+          headers,
+          ...(method === "GET" || method === "HEAD" || body === null
+            ? {}
+            : { body: bodyBytes }),
+        });
+      }
+
+      function responseHeaders(response) {
+        return Object.fromEntries(
+          [...response.headers.entries()].sort(([left], [right]) =>
+            left.localeCompare(right),
+          ),
+        );
+      }
+
+      async function showResponse(response, options = {}) {
+        const details = {
+          status: response.status,
+          statusText: response.statusText,
+          headers: responseHeaders(response),
+        };
+
+        if (options.download) {
+          const blob = await response.blob();
+          if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
+          currentObjectUrl = URL.createObjectURL(blob);
+          downloadLink.href = currentObjectUrl;
+          downloadLink.download = field("objectKey").split("/").at(-1) || "object.bin";
+          downloadLink.hidden = !response.ok;
+          if (
+            blob.type.startsWith("text/") ||
+            blob.type.includes("json") ||
+            blob.type.includes("xml")
+          ) {
+            details.body = (await blob.text()).slice(0, 50000);
+          } else {
+            details.body = `<binary ${blob.size} bytes>`;
+          }
+        } else if (response.status !== 204 && response.status !== 304) {
+          details.body = (await response.text()).slice(0, 50000);
+        }
+
+        output.textContent = JSON.stringify(details, null, 2);
+      }
+
+      const actions = {
+        health: async () => showResponse(await fetch("/_tele-s3/health")),
+        "list-buckets": async () =>
+          showResponse(await signedRequest("GET", "/")),
+        "create-bucket": async () =>
+          showResponse(await signedRequest("PUT", bucketPath())),
+        "delete-bucket": async () =>
+          showResponse(await signedRequest("DELETE", bucketPath())),
+        "list-objects": async () => {
+          const query = [["list-type", "2"]];
+          const prefix = field("prefix");
+          if (prefix) query.push(["prefix", prefix]);
+          await showResponse(
+            await signedRequest("GET", bucketPath(), { query }),
+          );
+        },
+        "put-object": async () => {
+          const selectedFile = document.querySelector("#file").files[0];
+          const bytes = selectedFile
+            ? new Uint8Array(await selectedFile.arrayBuffer())
+            : encoder.encode(field("textBody"));
+          await showResponse(
+            await signedRequest("PUT", objectPath(), {
+              body: bytes,
+              contentType: selectedFile?.type || "text/plain; charset=utf-8",
+            }),
+          );
+        },
+        "head-object": async () =>
+          showResponse(await signedRequest("HEAD", objectPath())),
+        "get-object": async () =>
+          showResponse(await signedRequest("GET", objectPath()), {
+            download: true,
+          }),
+        "delete-object": async () =>
+          showResponse(await signedRequest("DELETE", objectPath())),
+      };
+
+      document.querySelectorAll("[data-action]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          button.disabled = true;
+          output.textContent = "Đang gửi request...";
+          try {
+            await actions[button.dataset.action]();
+          } catch (error) {
+            output.textContent = JSON.stringify(
+              {
+                error: error instanceof Error ? error.message : String(error),
+              },
+              null,
+              2,
+            );
+          } finally {
+            button.disabled = false;
+          }
+        });
+      });
+
+      document.querySelector("#clearOutput").addEventListener("click", () => {
+        output.textContent = "Sẵn sàng.";
+        downloadLink.hidden = true;
+      });
+    </script>
+  </body>
+</html>

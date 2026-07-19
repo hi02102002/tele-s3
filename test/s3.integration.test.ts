@@ -1,0 +1,479 @@
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { Readable } from 'node:stream'
+
+import { serve, type ServerType } from '@hono/node-server'
+import {
+  CompleteMultipartUploadCommand,
+  CreateBucketCommand,
+  CreateMultipartUploadCommand,
+  DeleteBucketCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListBucketsCommand,
+  ListObjectsV2Command,
+  ListPartsCommand,
+  PutObjectCommand,
+  S3Client,
+  UploadPartCommand,
+} from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import type { AppConfig } from '../src/config.js'
+import { createDatabase, type DatabaseConnection } from '../src/db/client.js'
+import { Logger } from '../src/logger.js'
+import { createS3App } from '../src/s3/app.js'
+import { Catalog } from '../src/storage/catalog.js'
+import { GarbageCollector } from '../src/storage/garbage-collector.js'
+import { ObjectService } from '../src/storage/object-service.js'
+import type { BlobStore, UploadedBlob } from '../src/telegram/blob-store.js'
+
+const ACCESS_KEY = 'integration-key'
+const SECRET_KEY = 'integration-secret-key-at-least-32-characters'
+const BUCKET = 'integration-bucket'
+
+class MemoryBlobStore implements BlobStore {
+  readonly blobs = new Map<string, Uint8Array>()
+  private nextId = 1
+
+  async upload(data: Uint8Array): Promise<UploadedBlob> {
+    const id = String(this.nextId++)
+    this.blobs.set(id, data.slice())
+    return {
+      telegramChatId: 'test-chat',
+      telegramMessageId: Number(id),
+      telegramFileId: id,
+      telegramFileUniqueId: `unique-${id}`,
+    }
+  }
+
+  async download(
+    fileId: string,
+    range?: { start: number; end: number },
+  ): Promise<Uint8Array> {
+    const value = this.blobs.get(fileId)
+    if (value === undefined) {
+      throw new Error(`Missing in-memory blob ${fileId}`)
+    }
+    return range === undefined
+      ? value.slice()
+      : value.slice(range.start, range.end + 1)
+  }
+
+  async delete(_chatId: string, messageId: number): Promise<void> {
+    this.blobs.delete(String(messageId))
+  }
+}
+
+describe.sequential('S3 SDK compatibility', () => {
+  let connection: DatabaseConnection
+  let server: ServerType
+  let client: S3Client
+  let endpoint: string
+  let catalog: Catalog
+  let objects: ObjectService
+  const blobStore = new MemoryBlobStore()
+
+  beforeAll(async () => {
+    const config: AppConfig = {
+      nodeEnv: 'test',
+      host: '127.0.0.1',
+      port: 0,
+      databasePath: 'memory://',
+      s3: {
+        region: 'us-east-1',
+        accessKey: ACCESS_KEY,
+        secretKey: SECRET_KEY,
+      },
+      telegram: {
+        botToken: 'test',
+        chatId: 'test-chat',
+        apiBaseUrl: 'http://telegram.invalid',
+        fileBaseUrl: 'http://telegram.invalid',
+        chunkSizeBytes: 1024 * 1024,
+        uploadIntervalMs: 0,
+        requestTimeoutMs: 1000,
+        maxRetries: 0,
+        deleteGraceMs: 60_000,
+        garbageCollectionIntervalMs: 1000,
+      },
+      logLevel: 'error',
+    }
+
+    connection = createDatabase(config.databasePath)
+    await connection.migrate()
+    catalog = new Catalog(connection.db, 0)
+    await catalog.bootstrapAccessKey(ACCESS_KEY, SECRET_KEY)
+    objects = new ObjectService(catalog, blobStore, config.telegram.chunkSizeBytes)
+    const app = createS3App({
+      config,
+      catalog,
+      objects,
+      logger: new Logger('error'),
+    })
+
+    server = serve({
+      fetch: app.fetch,
+      hostname: '127.0.0.1',
+      port: 0,
+    })
+    if (!server.listening) {
+      await once(server, 'listening')
+    }
+    const address = server.address() as AddressInfo
+    endpoint = `http://127.0.0.1:${address.port}`
+    client = new S3Client({
+      endpoint,
+      region: config.s3.region,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: ACCESS_KEY,
+        secretAccessKey: SECRET_KEY,
+      },
+    })
+  }, 30_000)
+
+  afterAll(async () => {
+    client.destroy()
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error === undefined ? resolve() : reject(error)))
+    })
+    await connection.close()
+  })
+
+  it('serves the browser API tester without requiring S3 credentials', async () => {
+    const response = await fetch(`${endpoint}/_tele-s3/test`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+    expect(response.headers.get('content-security-policy')).toContain(
+      "default-src 'self'",
+    )
+    expect(await response.text()).toContain('TeleS3 API Tester')
+  })
+
+  it('creates and lists buckets', async () => {
+    await client.send(new CreateBucketCommand({ Bucket: BUCKET }))
+    const listed = await client.send(new ListBucketsCommand({}))
+    expect(listed.Buckets?.map((bucket) => bucket.Name)).toContain(BUCKET)
+  })
+
+  it('round-trips an object, metadata, range, and listing with default SDK checksums', async () => {
+    const body = Buffer.from('hello from Telegram-backed S3')
+    const put = await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: 'folder/hello world.txt',
+        Body: body,
+        ContentType: 'text/plain',
+        CacheControl: 'public, max-age=60',
+        Metadata: { source: 'integration-test' },
+      }),
+    )
+    expect(put.ETag).toMatch(/^"[a-f0-9]{32}"$/)
+
+    const head = await client.send(
+      new HeadObjectCommand({
+        Bucket: BUCKET,
+        Key: 'folder/hello world.txt',
+      }),
+    )
+    expect(head.ContentLength).toBe(body.byteLength)
+    expect(head.ContentType).toBe('text/plain')
+    expect(head.Metadata).toEqual({ source: 'integration-test' })
+
+    const ranged = await client.send(
+      new GetObjectCommand({
+        Bucket: BUCKET,
+        Key: 'folder/hello world.txt',
+        Range: 'bytes=6-18',
+      }),
+    )
+    expect(Buffer.from(await ranged.Body!.transformToByteArray()).toString()).toBe(
+      body.subarray(6, 19).toString(),
+    )
+    expect(ranged.ContentRange).toBe(`bytes 6-18/${body.byteLength}`)
+
+    const listed = await client.send(
+      new ListObjectsV2Command({
+        Bucket: BUCKET,
+        Prefix: 'folder/',
+        Delimiter: '/',
+      }),
+    )
+    expect(listed.Contents?.map((object) => object.Key)).toEqual([
+      'folder/hello world.txt',
+    ])
+
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: BUCKET,
+        Key: 'folder/hello world.txt',
+      }),
+    )
+  })
+
+  it('assembles multipart uploads from already stored Telegram chunks', async () => {
+    const key = 'multipart.bin'
+    const firstPart = Buffer.alloc(5 * 1024 * 1024, 0x61)
+    const secondPart = Buffer.from('last-part')
+    const initiated = await client.send(
+      new CreateMultipartUploadCommand({
+        Bucket: BUCKET,
+        Key: key,
+        ContentType: 'application/octet-stream',
+      }),
+    )
+    const uploadId = initiated.UploadId!
+
+    const first = await client.send(
+      new UploadPartCommand({
+        Bucket: BUCKET,
+        Key: key,
+        UploadId: uploadId,
+        PartNumber: 1,
+        Body: firstPart,
+      }),
+    )
+    const second = await client.send(
+      new UploadPartCommand({
+        Bucket: BUCKET,
+        Key: key,
+        UploadId: uploadId,
+        PartNumber: 2,
+        Body: secondPart,
+      }),
+    )
+
+    const parts = await client.send(
+      new ListPartsCommand({
+        Bucket: BUCKET,
+        Key: key,
+        UploadId: uploadId,
+        MaxParts: 1,
+      }),
+    )
+    expect(parts.Parts).toHaveLength(1)
+    expect(parts.IsTruncated).toBe(true)
+    const remainingParts = await client.send(
+      new ListPartsCommand({
+        Bucket: BUCKET,
+        Key: key,
+        UploadId: uploadId,
+        PartNumberMarker: parts.NextPartNumberMarker,
+      }),
+    )
+    expect(remainingParts.Parts).toHaveLength(1)
+    expect(remainingParts.Parts?.[0]?.PartNumber).toBe(2)
+
+    const completed = await client.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: BUCKET,
+        Key: key,
+        UploadId: uploadId,
+        MultipartUpload: {
+          Parts: [
+            { PartNumber: 1, ETag: first.ETag },
+            { PartNumber: 2, ETag: second.ETag },
+          ],
+        },
+      }),
+    )
+    expect(completed.ETag).toMatch(/-2"$/)
+
+    const downloaded = await client.send(
+      new GetObjectCommand({ Bucket: BUCKET, Key: key }),
+    )
+    const bytes = Buffer.from(await downloaded.Body!.transformToByteArray())
+    expect(bytes.byteLength).toBe(firstPart.byteLength + secondPart.byteLength)
+    expect(bytes.subarray(0, 16)).toEqual(firstPart.subarray(0, 16))
+    expect(bytes.subarray(-secondPart.byteLength)).toEqual(secondPart)
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  }, 30_000)
+
+  it('accepts presigned PUT and GET URLs', async () => {
+    const key = 'presigned/with + symbols.txt'
+    const presignedBody = Buffer.from('signed payload')
+    const putUrl = await getSignedUrl(
+      client,
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+        ContentType: 'text/plain',
+        Body: presignedBody,
+        ChecksumAlgorithm: 'CRC64NVME',
+        Metadata: { source: 'presigned-query' },
+      }),
+      { expiresIn: 60 },
+    )
+    const putResponse = await fetch(putUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: presignedBody,
+    })
+    expect(putResponse.status).toBe(200)
+
+    const blobsBeforeTamper = blobStore.blobs.size
+    const tamperedResponse = await fetch(putUrl, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: Buffer.from('figned payload'),
+    })
+    expect(tamperedResponse.status).toBe(400)
+    expect(await tamperedResponse.text()).toContain('<Code>BadDigest</Code>')
+    expect(blobStore.blobs.size).toBe(blobsBeforeTamper)
+
+    const getUrl = await getSignedUrl(
+      client,
+      new GetObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+      }),
+      { expiresIn: 60 },
+    )
+    const getResponse = await fetch(getUrl)
+    expect(getResponse.status).toBe(200)
+    expect(await getResponse.text()).toBe(presignedBody.toString())
+    expect(getResponse.headers.get('x-amz-meta-source')).toBe('presigned-query')
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  })
+
+  it('decodes SigV4 aws-chunked request streams', async () => {
+    const key = 'unknown-length-stream.txt'
+    const chunks = [Buffer.from('unknown '), Buffer.from('length '), Buffer.from('stream')]
+    await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+        Body: Readable.from(chunks),
+        ContentLength: chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0),
+        ContentType: 'text/plain',
+      }),
+    )
+
+    const response = await client.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }))
+    expect(Buffer.from(await response.Body!.transformToByteArray()).toString()).toBe(
+      'unknown length stream',
+    )
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  })
+
+  it('binds a presigned DeleteObjects body to its signed CRC32 checksum', async () => {
+    const keys = ['safe-a', 'safe-b']
+    for (const key of keys) {
+      await client.send(
+        new PutObjectCommand({
+          Bucket: BUCKET,
+          Key: key,
+          Body: key,
+        }),
+      )
+    }
+
+    const command = new DeleteObjectsCommand({
+      Bucket: BUCKET,
+      Delete: { Objects: [{ Key: 'safe-a' }] },
+    })
+    const signedUrl = await getSignedUrl(client, command, { expiresIn: 60 })
+    const exactBody =
+      '<?xml version="1.0" encoding="UTF-8"?><Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Object><Key>safe-a</Key></Object></Delete>'
+    const correct = await fetch(signedUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/xml' },
+      body: exactBody,
+    })
+    expect(correct.status).toBe(200)
+
+    const tampered = await fetch(signedUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/xml' },
+      body: exactBody.replace('safe-a', 'safe-b'),
+    })
+    expect(tampered.status).toBe(400)
+    expect(await tampered.text()).toContain('<Code>BadDigest</Code>')
+
+    const surviving = await client.send(
+      new HeadObjectCommand({ Bucket: BUCKET, Key: 'safe-b' }),
+    )
+    expect(surviving.ContentLength).toBe('safe-b'.length)
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'safe-b' }))
+  })
+
+  it('keeps overwritten chunks alive while an earlier read lease is active', async () => {
+    const key = 'leased-overwrite.txt'
+    await client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: 'old value' }),
+    )
+    const bucket = await catalog.getBucket(BUCKET)
+    const stored = await objects.loadObject(bucket!.id, BUCKET, key)
+    const oldFileId = stored.chunks[0]!.telegramFileId
+    const pendingRead = objects.openStoredObject(stored)
+
+    await client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: 'new value' }),
+    )
+    const collector = new GarbageCollector(
+      catalog,
+      blobStore,
+      (fileId) => objects.isFileInUse(fileId),
+      new Logger('error'),
+      1,
+    )
+
+    await collector.runOnce()
+    expect(blobStore.blobs.has(oldFileId)).toBe(true)
+    await pendingRead.body.cancel()
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    await collector.runOnce()
+    expect(blobStore.blobs.has(oldFileId)).toBe(false)
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  })
+
+  it('rejects unsupported S3 feature headers before storing bytes', async () => {
+    await expect(
+      client.send(
+        new PutObjectCommand({
+          Bucket: BUCKET,
+          Key: 'tagged.txt',
+          Body: 'must not be stored',
+          Tagging: 'retention=required',
+        }),
+      ),
+    ).rejects.toMatchObject({
+      name: 'NotImplemented',
+      $metadata: { httpStatusCode: 501 },
+    })
+    await expect(
+      client.send(
+        new HeadObjectCommand({ Bucket: BUCKET, Key: 'tagged.txt' }),
+      ),
+    ).rejects.toMatchObject({ name: 'NotFound' })
+  })
+
+  it('detects corruption even when only part of a Telegram chunk is read', async () => {
+    const key = 'corrupt-range.bin'
+    await client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: key, Body: 'integrity' }),
+    )
+    const bucket = await catalog.getBucket(BUCKET)
+    const stored = await objects.loadObject(bucket!.id, BUCKET, key)
+    const fileId = stored.chunks[0]!.telegramFileId
+    const corrupted = blobStore.blobs.get(fileId)!
+    corrupted[2] = corrupted[2]! ^ 0xff
+
+    const read = objects.openStoredObject(stored, { start: 2, end: 3 })
+    await expect(new Response(read.body).arrayBuffer()).rejects.toThrow(
+      /integrity check/,
+    )
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  })
+
+  it('deletes the empty bucket', async () => {
+    await client.send(new DeleteBucketCommand({ Bucket: BUCKET }))
+  })
+})
