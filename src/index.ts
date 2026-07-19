@@ -14,7 +14,11 @@ import { TelegramBlobStore } from './telegram/client.js'
 async function main(): Promise<void> {
   const config = loadConfig()
   const logger = new Logger(config.logLevel)
-  const connection = createDatabase(config.databasePath)
+  const connection = createDatabase(
+    config.databasePath,
+    config.databaseUrl,
+    config.databaseSslMode,
+  )
 
   await connection.migrate()
   const catalog = new Catalog(connection.db, config.telegram.deleteGraceMs)
@@ -33,12 +37,19 @@ async function main(): Promise<void> {
     logger,
     config.telegram.garbageCollectionIntervalMs,
   )
-  garbageCollector.start()
+  if (config.isVercel) {
+    // Vercel containers scale to zero, so durable cleanup is driven by the
+    // protected cron route instead of an in-process interval.
+    void garbageCollector.runOnce()
+  } else {
+    garbageCollector.start()
+  }
   const app = createS3App({
     config,
     catalog,
     objects,
     logger,
+    garbageCollector,
   })
 
   const server = serve({
@@ -50,7 +61,7 @@ async function main(): Promise<void> {
     host: config.host,
     port: config.port,
     region: config.s3.region,
-    databasePath: config.databasePath,
+    database: connection.provider,
   })
 
   let shuttingDown = false
@@ -65,7 +76,7 @@ async function main(): Promise<void> {
         await garbageCollector.stop()
         await connection.close()
       } catch (closeError) {
-        logger.error('Failed to close PGlite', {
+        logger.error('Failed to close database', {
           error: closeError instanceof Error ? closeError.message : String(closeError),
         })
       }

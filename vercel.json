@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/_tele-s3/gc",
+      "schedule": "0 2 * * *"
+    }
+  ]
+}

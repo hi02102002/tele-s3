@@ -6,6 +6,9 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+  CRON_SECRET: z.string().min(16).optional(),
+  DATABASE_SSL: z.enum(['require', 'prefer', 'disable']).default('require'),
+  DATABASE_URL: z.string().min(1).optional(),
   DATABASE_PATH: z.string().min(1).default('./data/pglite'),
   S3_REGION: z.string().min(1).default('us-east-1'),
   S3_ACCESS_KEY: z.string().min(3).max(128),
@@ -32,13 +35,18 @@ const envSchema = z.object({
     .default(60 * 60 * 1000),
   TELEGRAM_GC_INTERVAL_MS: z.coerce.number().int().min(1000).default(30_000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  VERCEL: z.string().optional(),
 })
 
 export type AppConfig = {
   nodeEnv: 'development' | 'test' | 'production'
   host: string
   port: number
+  cronSecret?: string
   databasePath: string
+  databaseSslMode: 'require' | 'prefer' | 'disable'
+  databaseUrl?: string
+  isVercel: boolean
   s3: {
     region: string
     accessKey: string
@@ -71,11 +79,32 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const env = parsed.data
+
+  if (env.VERCEL && !env.DATABASE_URL) {
+    throw new Error(
+      'DATABASE_URL is required on Vercel. Connect a Nile database to the project.',
+    )
+  }
+
+  if (env.VERCEL && !env.CRON_SECRET) {
+    throw new Error(
+      'CRON_SECRET (at least 16 characters) is required on Vercel.',
+    )
+  }
+
   return {
     nodeEnv: env.NODE_ENV,
     host: env.HOST,
     port: env.PORT,
+    ...(env.CRON_SECRET === undefined
+      ? {}
+      : { cronSecret: env.CRON_SECRET }),
     databasePath: env.DATABASE_PATH,
+    databaseSslMode: env.DATABASE_SSL,
+    ...(env.DATABASE_URL === undefined
+      ? {}
+      : { databaseUrl: env.DATABASE_URL }),
+    isVercel: env.VERCEL !== undefined,
     s3: {
       region: env.S3_REGION,
       accessKey: env.S3_ACCESS_KEY,

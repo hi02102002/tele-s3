@@ -8,6 +8,7 @@ import type { AppConfig } from '../config.js'
 import type { BucketRow, ObjectRow } from '../db/schema.js'
 import type { Logger } from '../logger.js'
 import type { Catalog } from '../storage/catalog.js'
+import type { GarbageCollector } from '../storage/garbage-collector.js'
 import type { ObjectService, UploadChecks } from '../storage/object-service.js'
 import type { ObjectHeaders } from '../storage/types.js'
 import { decodeAwsChunkedBody } from './aws-chunked.js'
@@ -52,6 +53,7 @@ export type S3AppDependencies = {
   catalog: Catalog
   objects: ObjectService
   logger: Logger
+  garbageCollector?: Pick<GarbageCollector, 'runOnce'>
 }
 
 type Address = {
@@ -61,6 +63,7 @@ type Address = {
 
 const HEALTH_PATH = '/_tele-s3/health'
 const TEST_PAGE_PATH = '/_tele-s3/test'
+const GARBAGE_COLLECTION_PATH = '/_tele-s3/gc'
 const TEST_PAGE_FILE = new URL('../../public/test-api.html', import.meta.url)
 const MAX_CONTROL_BODY_BYTES = 1024 * 1024
 const SUPPORTED_CHECKSUM_NAMES = [
@@ -139,7 +142,11 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
 
   app.use('*', async (c, next) => {
     const rawPath = splitTarget(c.get('rawTarget')).rawPath
-    if (rawPath === HEALTH_PATH || rawPath === TEST_PAGE_PATH) {
+    if (
+      rawPath === HEALTH_PATH ||
+      rawPath === TEST_PAGE_PATH ||
+      rawPath === GARBAGE_COLLECTION_PATH
+    ) {
       await next()
       return
     }
@@ -185,6 +192,21 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
         'x-content-type-options': 'nosniff',
       },
     })
+  })
+
+  app.get(GARBAGE_COLLECTION_PATH, async (c) => {
+    if (
+      config.cronSecret === undefined ||
+      c.req.header('authorization') !== `Bearer ${config.cronSecret}`
+    ) {
+      return c.json({ error: 'Unauthorized' }, 401)
+    }
+    if (dependencies.garbageCollector === undefined) {
+      return c.json({ error: 'Garbage collector unavailable' }, 503)
+    }
+
+    await dependencies.garbageCollector.runOnce()
+    return c.json({ ok: true })
   })
 
   app.all('*', async (c) => {

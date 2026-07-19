@@ -83,6 +83,8 @@ describe.sequential('S3 SDK compatibility', () => {
       host: '127.0.0.1',
       port: 0,
       databasePath: 'memory://',
+      databaseSslMode: 'require',
+      isVercel: false,
       s3: {
         region: 'us-east-1',
         accessKey: ACCESS_KEY,

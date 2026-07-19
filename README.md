@@ -1,12 +1,13 @@
 # TeleS3
 
-TeleS3 is a single-node S3-compatible gateway built with Hono. Object bytes are
+TeleS3 is an S3-compatible gateway built with Hono. Object bytes are
 stored as private Telegram channel documents; bucket, object, chunk, credential,
-and multipart metadata are stored in file-backed PGlite through Drizzle ORM.
+and multipart metadata are stored through Drizzle ORM in local PGlite or an
+external PostgreSQL database such as Nile.
 
-Drizzle does not provide a MongoDB dialect, so this project uses PGlite: an
-embedded PostgreSQL-compatible database that works with Drizzle's PostgreSQL
-schema and migrations without requiring a separate database server.
+Drizzle does not provide a MongoDB dialect. Local deployments use PGlite, while
+stateless deployments such as Vercel use PostgreSQL/Nile with the same Drizzle
+schema and migrations.
 
 It is designed for personal storage, development, and small single-node
 deployments. It is not a replacement for a distributed production object store.
@@ -18,7 +19,7 @@ S3 client
    │  AWS Signature V4 + S3 XML/HTTP
    ▼
 Hono gateway
-   ├── PGlite / Drizzle: buckets, manifests, multipart state, cleanup journal
+   ├── PGlite or PostgreSQL / Drizzle: metadata and cleanup journal
    └── Telegram Bot API: private document messages containing object bytes
 ```
 
@@ -88,10 +89,11 @@ pnpm dev
 curl http://localhost:3000/_tele-s3/health
 ```
 
-Migrations run automatically at startup. Metadata is persisted under
-`DATABASE_PATH` (`./data/pglite` by default).
+Migrations run automatically at startup. Locally, metadata is persisted under
+`DATABASE_PATH` (`./data/pglite` by default). Set `DATABASE_URL` to use Nile or
+another PostgreSQL database instead.
 
-The health route is public and checks PGlite readiness:
+The health route is public and checks database readiness:
 
 ```bash
 curl --fail http://localhost:3000/_tele-s3/health
@@ -112,6 +114,9 @@ does not persist the secret key.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_PATH` | `./data/pglite` | Persistent PGlite directory |
+| `DATABASE_URL` | unset | PostgreSQL/Nile connection string; overrides `DATABASE_PATH` and is required on Vercel |
+| `DATABASE_SSL` | `require` | External PostgreSQL TLS mode: `require`, `prefer`, or `disable` |
+| `CRON_SECRET` | unset | Secret of at least 16 characters protecting the Vercel cleanup cron |
 | `S3_REGION` | `us-east-1` | Region accepted by SigV4 |
 | `S3_DOMAIN` | unset | Optional virtual-host base domain |
 | `TELEGRAM_CHUNK_SIZE_BYTES` | `19922944` | Telegram document size; cloud mode must remain at or below 19 MiB |
@@ -168,6 +173,33 @@ docker compose up --build -d
 The compose file mounts `/app/data` in a named volume. Do not run more than one
 TeleS3 process against the same PGlite directory.
 
+## Deploy to Vercel with Nile
+
+Vercel containers have no persistent local filesystem, so production must use
+Nile (or another hosted PostgreSQL service) instead of PGlite.
+
+1. In Vercel, create a Nile database from **Storage → Create Database**, connect
+   it to the TeleS3 project, and make its connection string available as
+   `DATABASE_URL`.
+2. Add the Telegram and S3 values from `.env.example` plus a random
+   `CRON_SECRET` of at least 16 characters to the Vercel project.
+3. Deploy from this directory:
+
+```bash
+pnpm dlx vercel@latest deploy --prod
+```
+
+Vercel detects `Dockerfile.vercel` automatically. The protected daily cron in
+`vercel.json` drains the durable Telegram deletion queue; daily scheduling works
+on the Hobby plan and remains below Telegram's 48-hour deletion window.
+
+After deployment, open:
+
+```text
+https://YOUR-PROJECT.vercel.app/_tele-s3/health
+https://YOUR-PROJECT.vercel.app/_tele-s3/test
+```
+
 ## Development
 
 ```bash
@@ -213,9 +245,8 @@ file-backed PGlite restart durability.
   is not guaranteed secure erasure.
 - Back up the PGlite directory and the Telegram channel together. A database
   backup alone contains manifests, not object bytes.
-- PGlite is single-process. For multiple replicas or higher concurrency, move
-  the PostgreSQL-compatible Drizzle schema to a full PostgreSQL service and
-  replace the PGlite connection adapter.
+- PGlite is single-process. Use `DATABASE_URL` with Nile or another PostgreSQL
+  service for multiple replicas or higher concurrency.
 
 ### Backup and restore
 
