@@ -159,6 +159,7 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
             canonicalHost:
               firstForwardedValue(c.req.header('x-forwarded-host')) ??
               new URL(c.req.url).host,
+            recoverMissingContentLength: true,
           }
         : {}),
       getCredential: (accessKey) => catalog.getCredential(accessKey),

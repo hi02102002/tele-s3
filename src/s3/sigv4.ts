@@ -24,6 +24,7 @@ type VerifyOptions = {
   region: string
   rawTarget?: string
   canonicalHost?: string
+  recoverMissingContentLength?: boolean
   now?: Date
   getCredential: (accessKey: string) => Promise<CredentialRecord | null>
 }
@@ -74,11 +75,27 @@ export async function verifySigV4(
     throw errors.invalidAccessKey()
   }
 
+  const canonicalHeaderOverrides = new Map<string, string>()
+  if (
+    options.canonicalHost !== undefined &&
+    parsed.signedHeaders.includes('host')
+  ) {
+    canonicalHeaderOverrides.set('host', options.canonicalHost)
+  }
+  if (
+    options.recoverMissingContentLength === true &&
+    parsed.signedHeaders.includes('content-length') &&
+    !request.headers.has('content-length')
+  ) {
+    const payload = await request.clone().arrayBuffer()
+    canonicalHeaderOverrides.set('content-length', String(payload.byteLength))
+  }
+
   const canonicalQuery = buildCanonicalQuery(query, parsed.presigned)
   const canonicalHeaders = buildCanonicalHeaders(
     request,
     parsed.signedHeaders,
-    options.canonicalHost,
+    canonicalHeaderOverrides,
   )
   const canonicalRequest = [
     request.method.toUpperCase(),
@@ -370,14 +387,16 @@ function buildCanonicalQuery(query: Array<[string, string]>, presigned: boolean)
 function buildCanonicalHeaders(
   request: Request,
   signedHeaders: string[],
-  canonicalHost?: string,
+  overrides: ReadonlyMap<string, string>,
 ): string {
   const requestUrl = new URL(request.url)
   return signedHeaders
     .map((name) => {
-      const value = name === 'host'
-        ? (canonicalHost ?? request.headers.get(name) ?? requestUrl.host)
-        : request.headers.get(name)
+      const value =
+        overrides.get(name) ??
+        (name === 'host'
+          ? (request.headers.get(name) ?? requestUrl.host)
+          : request.headers.get(name))
       if (value === null) {
         throw errors.signatureMismatch()
       }
