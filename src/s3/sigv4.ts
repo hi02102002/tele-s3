@@ -23,6 +23,7 @@ export type AuthContext = {
 type VerifyOptions = {
   region: string
   rawTarget?: string
+  canonicalHost?: string
   now?: Date
   getCredential: (accessKey: string) => Promise<CredentialRecord | null>
 }
@@ -74,7 +75,11 @@ export async function verifySigV4(
   }
 
   const canonicalQuery = buildCanonicalQuery(query, parsed.presigned)
-  const canonicalHeaders = buildCanonicalHeaders(request, parsed.signedHeaders)
+  const canonicalHeaders = buildCanonicalHeaders(
+    request,
+    parsed.signedHeaders,
+    options.canonicalHost,
+  )
   const canonicalRequest = [
     request.method.toUpperCase(),
     canonicalizePath(rawPath),
@@ -362,12 +367,16 @@ function buildCanonicalQuery(query: Array<[string, string]>, presigned: boolean)
     .join('&')
 }
 
-function buildCanonicalHeaders(request: Request, signedHeaders: string[]): string {
+function buildCanonicalHeaders(
+  request: Request,
+  signedHeaders: string[],
+  canonicalHost?: string,
+): string {
   const requestUrl = new URL(request.url)
   return signedHeaders
     .map((name) => {
       const value = name === 'host'
-        ? (request.headers.get(name) ?? requestUrl.host)
+        ? (canonicalHost ?? request.headers.get(name) ?? requestUrl.host)
         : request.headers.get(name)
       if (value === null) {
         throw errors.signatureMismatch()

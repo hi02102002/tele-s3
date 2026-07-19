@@ -154,6 +154,13 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
     const auth = await verifySigV4(c.req.raw, {
       region: config.s3.region,
       rawTarget: c.get('rawTarget'),
+      ...(config.isVercel
+        ? {
+            canonicalHost:
+              firstForwardedValue(c.req.header('x-forwarded-host')) ??
+              new URL(c.req.url).host,
+          }
+        : {}),
       getCredential: (accessKey) => catalog.getCredential(accessKey),
     })
     c.set('auth', auth)
@@ -1365,6 +1372,11 @@ function stripPort(host: string): string {
   }
   const colon = host.lastIndexOf(':')
   return colon === -1 ? host : host.slice(0, colon)
+}
+
+function firstForwardedValue(value: string | undefined): string | undefined {
+  const first = value?.split(',', 1)[0]?.trim()
+  return first === '' ? undefined : first
 }
 
 function getRawTarget(c: Context<AppEnv>): string {
