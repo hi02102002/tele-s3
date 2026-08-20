@@ -61,6 +61,8 @@ export function decodeAwsChunkedBody(
           remainingEncodings.length === 0 ? null : remainingEncodings.join(', '),
       }
     case 'STREAMING-UNSIGNED-PAYLOAD-TRAILER':
+    case 'UNSIGNED-PAYLOAD':
+    default:
       return {
         body: toReadableStream(
           decodeUnsignedTrailerChunks(request.body, request.headers, decodedLength),
@@ -69,10 +71,6 @@ export function decodeAwsChunkedBody(
         storedContentEncoding:
           remainingEncodings.length === 0 ? null : remainingEncodings.join(', '),
       }
-    default:
-      throw errors.invalidRequest(
-        `Unsupported aws-chunked payload mode: ${auth.payloadHash}`,
-      )
   }
 }
 
@@ -155,17 +153,18 @@ async function* decodeUnsignedTrailerChunks(
       .map((value) => value.trim().toLowerCase())
       .filter(Boolean)
     if (
-      declaredTrailers.length !== 1 ||
-      ![
-        'x-amz-checksum-crc32',
-        'x-amz-checksum-crc64nvme',
-        'x-amz-checksum-sha256',
-      ].includes(
-        declaredTrailers[0]!,
+      declaredTrailers.length > 1 ||
+      declaredTrailers.some(
+        (t) =>
+          ![
+            'x-amz-checksum-crc32',
+            'x-amz-checksum-crc64nvme',
+            'x-amz-checksum-sha256',
+          ].includes(t),
       )
     ) {
       throw errors.invalidRequest(
-        'Unsigned aws-chunked uploads require one supported CRC32, CRC64NVME, or SHA-256 trailer.',
+        'Unsigned aws-chunked uploads support up to one supported CRC32, CRC64NVME, or SHA-256 trailer.',
       )
     }
     let emitted = 0

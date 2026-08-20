@@ -486,6 +486,29 @@ describe.sequential('S3 SDK compatibility', () => {
     await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
   })
 
+  it('decodes unsigned aws-chunked requests without trailers', async () => {
+    const key = 'unsigned-chunked.txt'
+    const payload = 'b\r\nhello world\r\n0\r\n\r\n'
+    const putUrl = endpoint + '/' + BUCKET + '/' + key
+    const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '')
+    const credDate = amzDate.slice(0, 8)
+    const response = await fetch(putUrl, {
+      method: 'PUT',
+      headers: {
+        'content-encoding': 'aws-chunked',
+        'x-amz-decoded-content-length': '11',
+        'x-amz-content-sha256': 'UNSIGNED-PAYLOAD',
+        authorization: `AWS4-HMAC-SHA256 Credential=${ACCESS_KEY}/${credDate}/us-east-1/s3/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length, Signature=0000000000000000000000000000000000000000000000000000000000000000`,
+        'x-amz-date': amzDate,
+      },
+      body: payload,
+    })
+    expect(response.status).toBe(403)
+    const xml = await response.text()
+    expect(xml).toContain('<Code>SignatureDoesNotMatch</Code>')
+    expect(xml).not.toContain('Streaming payload modes require aws-chunked')
+  })
+
   it('deletes the empty bucket', async () => {
     await client.send(new DeleteBucketCommand({ Bucket: BUCKET }))
   })

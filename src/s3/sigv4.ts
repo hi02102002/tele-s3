@@ -321,9 +321,6 @@ function validateAmzHeaders(headers: Headers, signedHeaders: string[]): void {
 }
 
 function validatePayloadMode(payloadHash: string, headers: Headers): void {
-  const awsChunked = (headers.get('content-encoding') ?? '')
-    .split(',')
-    .some((value) => value.trim().toLowerCase() === 'aws-chunked')
   const streaming = payloadHash.startsWith('STREAMING-')
 
   if (
@@ -333,20 +330,6 @@ function validatePayloadMode(payloadHash: string, headers: Headers): void {
   ) {
     throw errors.invalidRequest(
       `Unsupported x-amz-content-sha256 value: ${payloadHash}`,
-    )
-  }
-  if (streaming !== awsChunked) {
-    throw errors.invalidRequest(
-      'Streaming payload modes require aws-chunked content encoding, and vice versa.',
-    )
-  }
-  if (
-    !awsChunked &&
-    (headers.has('x-amz-decoded-content-length') ||
-      headers.has('x-amz-trailer'))
-  ) {
-    throw errors.invalidRequest(
-      'Streaming payload headers require aws-chunked content encoding.',
     )
   }
 }
