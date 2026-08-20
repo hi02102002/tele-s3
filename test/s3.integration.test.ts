@@ -162,6 +162,17 @@ describe.sequential('S3 SDK compatibility', () => {
     expect(listed.Buckets?.map((bucket) => bucket.Name)).toContain(BUCKET)
   })
 
+  it('automatically creates a missing bucket on demand when listing objects', async () => {
+    const autoBucket = 'auto-created-bucket'
+    const listed = await client.send(
+      new ListObjectsV2Command({ Bucket: autoBucket }),
+    )
+    expect(listed.KeyCount).toBe(0)
+    const allBuckets = await client.send(new ListBucketsCommand({}))
+    expect(allBuckets.Buckets?.map((b) => b.Name)).toContain(autoBucket)
+    await client.send(new DeleteBucketCommand({ Bucket: autoBucket }))
+  })
+
   it('round-trips an object, metadata, range, and listing with default SDK checksums', async () => {
     const body = Buffer.from('hello from Telegram-backed S3')
     const put = await client.send(

@@ -284,7 +284,12 @@ async function handleBucketRequest(
     })
   }
 
-  const bucket = await requireOwnedBucket(catalog, bucketName, auth.ownerId)
+  const bucket = await requireOwnedBucket(
+    catalog,
+    bucketName,
+    auth.ownerId,
+    config.s3.region,
+  )
   if (c.req.method === 'HEAD') {
     assertOnlyOperationQuery(query, [])
     return new Response(null, {
@@ -368,7 +373,12 @@ async function handleObjectRequest(
 ): Promise<Response> {
   const { catalog, config, objects } = dependencies
   const auth = c.get('auth')
-  const bucket = await requireOwnedBucket(catalog, bucketName, auth.ownerId)
+  const bucket = await requireOwnedBucket(
+    catalog,
+    bucketName,
+    auth.ownerId,
+    config.s3.region,
+  )
   const uploadId = queryValue(query, 'uploadId')
   const hasUploads = hasQuery(query, 'uploads')
   const partNumber = queryValue(query, 'partNumber')
@@ -1061,12 +1071,12 @@ async function requireOwnedBucket(
   catalog: Catalog,
   bucketName: string,
   ownerId: string,
+  region: string,
 ): Promise<BucketRow> {
-  const bucket = await catalog.getBucket(bucketName)
+  let bucket = await catalog.getBucket(bucketName)
   if (bucket === null) {
-    throw errors.noSuchBucket(bucketName)
-  }
-  if (bucket.ownerId !== ownerId) {
+    bucket = await catalog.createBucket(bucketName, region, ownerId)
+  } else if (bucket.ownerId !== ownerId) {
     throw errors.accessDenied()
   }
   return bucket
