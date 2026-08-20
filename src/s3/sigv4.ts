@@ -196,12 +196,20 @@ function parseAuthorization(authorization: string, headers: Headers): ParsedAuth
     if (equals === -1) {
       throw errors.invalidRequest('The authorization header is malformed.')
     }
-    attributes.set(component.slice(0, equals).trim(), component.slice(equals + 1).trim())
+    const key = component.slice(0, equals).trim().toLowerCase()
+    let value = component.slice(equals + 1).trim()
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1).trim()
+    }
+    attributes.set(key, value)
   }
 
-  const credential = attributes.get('Credential')
-  const signedHeadersValue = attributes.get('SignedHeaders')
-  const signature = attributes.get('Signature')
+  const credential = attributes.get('credential')
+  const signedHeadersValue = attributes.get('signedheaders')
+  const signature = attributes.get('signature')
   const amzDate = headers.get('x-amz-date')
   if (
     credential === undefined ||
@@ -215,7 +223,7 @@ function parseAuthorization(authorization: string, headers: Headers): ParsedAuth
   const scope = parseCredential(credential)
   return {
     ...scope,
-    signedHeaders: signedHeadersValue.split(';'),
+    signedHeaders: signedHeadersValue.split(';').map((h) => h.trim().toLowerCase()),
     signature,
     amzDate,
     payloadHash: headers.get('x-amz-content-sha256') ?? EMPTY_SHA256,
@@ -248,7 +256,7 @@ function parsePresigned(query: Array<[string, string]>): ParsedAuth {
   const scope = parseCredential(credential)
   return {
     ...scope,
-    signedHeaders: signedHeaders.split(';'),
+    signedHeaders: signedHeaders.split(';').map((h) => h.trim().toLowerCase()),
     signature,
     amzDate,
     payloadHash: queryValue(query, 'X-Amz-Content-Sha256') ?? 'UNSIGNED-PAYLOAD',
@@ -260,7 +268,8 @@ function parseCredential(value: string): Pick<
   ParsedAuth,
   'accessKey' | 'credentialDate' | 'region' | 'service' | 'terminal'
 > {
-  const parts = value.split('/')
+  const cleanValue = value.trim().replace(/^["']|["']$/g, '')
+  const parts = cleanValue.split('/')
   if (parts.length !== 5) {
     throw errors.invalidRequest('Credential must have five slash-delimited elements.')
   }
