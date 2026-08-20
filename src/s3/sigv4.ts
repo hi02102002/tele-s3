@@ -324,9 +324,7 @@ function validatePayloadMode(payloadHash: string, headers: Headers): void {
   const awsChunked = (headers.get('content-encoding') ?? '')
     .split(',')
     .some((value) => value.trim().toLowerCase() === 'aws-chunked')
-  const streaming =
-    payloadHash === 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD' ||
-    payloadHash === 'STREAMING-UNSIGNED-PAYLOAD-TRAILER'
+  const streaming = payloadHash.startsWith('STREAMING-')
 
   if (
     !/^[a-fA-F0-9]{64}$/.test(payloadHash) &&

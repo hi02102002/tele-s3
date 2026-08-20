@@ -51,6 +51,7 @@ export function decodeAwsChunkedBody(
   )
   switch (auth.payloadHash) {
     case 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD':
+    case 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER':
       return {
         body: toReadableStream(
           decodeSignedChunks(request.body, auth, decodedLength),
@@ -114,6 +115,12 @@ async function* decodeSignedChunks(
       previousSignature = parsed.signature.toLowerCase()
 
       if (parsed.size === 0) {
+        while (true) {
+          const trailerLine = await reader.readOptionalLine()
+          if (trailerLine === null || trailerLine === '') {
+            break
+          }
+        }
         break
       }
       emitted += data.byteLength

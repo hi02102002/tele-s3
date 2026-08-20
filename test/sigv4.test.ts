@@ -19,7 +19,6 @@ describe('verifySigV4 Authorization parsing', () => {
       },
     })
 
-    // It should parse the credential scope cleanly without throwing "Credential must have five slash-delimited elements"
     await expect(
       verifySigV4(req, {
         region: 'us-east-1',
@@ -29,6 +28,35 @@ describe('verifySigV4 Authorization parsing', () => {
             ? { accessKey, secretKey, ownerId: 'root' }
             : null,
       }),
-    ).rejects.toThrow() // Signature mismatch is expected because signature is dummy 0s, but NOT InvalidRequest for credential elements!
+    ).rejects.toThrow('The request signature we calculated does not match')
+  })
+
+  it('accepts STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER with aws-chunked content encoding', async () => {
+    const now = new Date('2026-08-21T00:00:00Z')
+    const accessKey = '31dd9f0dd50ed83ce08b8983'
+    const secretKey = 'sk_live_YVGiU5ckehn5itdJeHRBstbXAr9aOCyd'
+
+    const req = new Request('http://localhost/backup/test.dmp', {
+      method: 'PUT',
+      headers: {
+        host: 'localhost',
+        'content-encoding': 'aws-chunked',
+        'x-amz-date': '20260821T000000Z',
+        'x-amz-content-sha256': 'STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER',
+        authorization:
+          'AWS4-HMAC-SHA256 Credential=31dd9f0dd50ed83ce08b8983/20260821/us-east-1/s3/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000',
+      },
+    })
+
+    await expect(
+      verifySigV4(req, {
+        region: 'us-east-1',
+        now,
+        getCredential: async (key) =>
+          key === accessKey
+            ? { accessKey, secretKey, ownerId: 'root' }
+            : null,
+      }),
+    ).rejects.toThrow('The request signature we calculated does not match')
   })
 })
