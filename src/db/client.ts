@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 import { PGlite } from '@electric-sql/pglite'
@@ -48,6 +49,10 @@ export function createDatabase(
         await client.end({ timeout: 5 })
       },
     }
+  }
+
+  if (!dataDir.startsWith('memory://')) {
+    mkdirSync(dataDir, { recursive: true })
   }
 
   const client = new PGlite(dataDir)
