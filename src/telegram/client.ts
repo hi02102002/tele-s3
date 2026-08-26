@@ -64,6 +64,9 @@ export class TelegramBlobStore implements BlobStore {
         return await this.withRetry('sendDocument', async () => {
           const body = new FormData()
           body.set('chat_id', this.config.chatId)
+          if (this.config.topicId !== undefined) {
+            body.set('message_thread_id', String(this.config.topicId))
+          }
           body.set('disable_notification', 'true')
           const uploadBytes = new Uint8Array(data.byteLength)
           uploadBytes.set(data)

@@ -16,6 +16,7 @@ const envSchema = z.object({
   S3_DOMAIN: z.string().min(1).optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1),
   TELEGRAM_CHAT_ID: z.string().min(1),
+  TELEGRAM_TOPIC_ID: z.coerce.number().int().positive().optional(),
   TELEGRAM_API_BASE_URL: z.url().default('https://api.telegram.org'),
   TELEGRAM_FILE_BASE_URL: z.url().default('https://api.telegram.org'),
   TELEGRAM_CHUNK_SIZE_BYTES: z.coerce
@@ -56,6 +57,7 @@ export type AppConfig = {
   telegram: {
     botToken: string
     chatId: string
+    topicId?: number
     apiBaseUrl: string
     fileBaseUrl: string
     chunkSizeBytes: number
@@ -114,6 +116,9 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     telegram: {
       botToken: env.TELEGRAM_BOT_TOKEN,
       chatId: env.TELEGRAM_CHAT_ID,
+      ...(env.TELEGRAM_TOPIC_ID === undefined
+        ? {}
+        : { topicId: env.TELEGRAM_TOPIC_ID }),
       apiBaseUrl: stripTrailingSlash(env.TELEGRAM_API_BASE_URL),
       fileBaseUrl: stripTrailingSlash(env.TELEGRAM_FILE_BASE_URL),
       chunkSizeBytes: env.TELEGRAM_CHUNK_SIZE_BYTES,

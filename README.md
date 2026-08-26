@@ -119,6 +119,8 @@ does not persist the secret key.
 | `CRON_SECRET` | unset | Secret of at least 16 characters protecting the Vercel cleanup cron |
 | `S3_REGION` | `us-east-1` | Region accepted by SigV4 |
 | `S3_DOMAIN` | unset | Optional virtual-host base domain |
+| `TELEGRAM_CHAT_ID` | required | Target Telegram channel or supergroup chat ID |
+| `TELEGRAM_TOPIC_ID` | unset | Optional target topic ID (`message_thread_id`) for forum supergroups |
 | `TELEGRAM_CHUNK_SIZE_BYTES` | `19922944` | Telegram document size; cloud mode must remain at or below 19 MiB |
 | `TELEGRAM_UPLOAD_INTERVAL_MS` | `1100` | Delay between serialized bot uploads |
 | `TELEGRAM_DELETE_GRACE_MS` | `3600000` | Read-safety delay before deleting replaced object chunks |
