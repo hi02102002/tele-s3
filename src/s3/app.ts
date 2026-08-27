@@ -114,6 +114,15 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
     return s3ErrorResponse(asS3Error(error), requestId, c.req.method === 'HEAD')
   })
 
+  app.notFound((c) => {
+    const requestId = c.get('requestId') || randomUUID().replace(/-/g, '')
+    return s3ErrorResponse(
+      new S3Error('NoSuchKey', 404, 'The specified resource does not exist.'),
+      requestId,
+      c.req.method === 'HEAD',
+    )
+  })
+
   app.use('*', async (c, next) => {
     const rawTarget = getRawTarget(c)
     const requestId = randomUUID().replace(/-/g, '')
