@@ -387,7 +387,10 @@
       <section class="card">
         <h2>
           <span>🔑 Thông tin kết nối S3</span>
-          <button class="sm" id="btnSaveConfig">Lưu cấu hình</button>
+          <div style="display: flex; gap: 6px;">
+            <button class="sm" id="btnSaveConfig">Lưu cấu hình</button>
+            <button class="sm danger" id="btnClearConfig">Xóa cấu hình đã lưu</button>
+          </div>
         </h2>
         <div class="fields">
           <label>
@@ -538,12 +541,12 @@
       let currentObjectUrl = null;
       let cachedObjects = [];
 
-      // Restore credentials from sessionStorage if available
+      // Restore credentials from localStorage (or fallback to sessionStorage) if available
       try {
-        const savedAccess = sessionStorage.getItem("teles3_accessKey");
-        const savedSecret = sessionStorage.getItem("teles3_secretKey");
-        const savedRegion = sessionStorage.getItem("teles3_region");
-        const savedBucket = sessionStorage.getItem("teles3_bucket");
+        const savedAccess = localStorage.getItem("teles3_accessKey") || sessionStorage.getItem("teles3_accessKey");
+        const savedSecret = localStorage.getItem("teles3_secretKey") || sessionStorage.getItem("teles3_secretKey");
+        const savedRegion = localStorage.getItem("teles3_region") || sessionStorage.getItem("teles3_region");
+        const savedBucket = localStorage.getItem("teles3_bucket") || sessionStorage.getItem("teles3_bucket");
         if (savedAccess) document.querySelector("#accessKey").value = savedAccess;
         if (savedSecret) document.querySelector("#secretKey").value = savedSecret;
         if (savedRegion) document.querySelector("#region").value = savedRegion;
@@ -554,11 +557,32 @@
       } catch {}
 
       document.querySelector("#btnSaveConfig").addEventListener("click", () => {
-        sessionStorage.setItem("teles3_accessKey", field("accessKey"));
-        sessionStorage.setItem("teles3_secretKey", field("secretKey"));
-        sessionStorage.setItem("teles3_region", field("region"));
-        sessionStorage.setItem("teles3_bucket", field("bucket"));
-        alert("Đã lưu thông tin cấu hình vào phiên làm việc trình duyệt!");
+        try {
+          localStorage.setItem("teles3_accessKey", field("accessKey"));
+          localStorage.setItem("teles3_secretKey", field("secretKey"));
+          localStorage.setItem("teles3_region", field("region"));
+          localStorage.setItem("teles3_bucket", field("bucket"));
+          alert("Đã lưu thông tin cấu hình vào LocalStorage trình duyệt!");
+        } catch (e) {
+          alert("Lỗi khi lưu cấu hình: " + e.message);
+        }
+      });
+
+      document.querySelector("#btnClearConfig")?.addEventListener("click", () => {
+        try {
+          localStorage.removeItem("teles3_accessKey");
+          localStorage.removeItem("teles3_secretKey");
+          localStorage.removeItem("teles3_region");
+          localStorage.removeItem("teles3_bucket");
+          sessionStorage.removeItem("teles3_accessKey");
+          sessionStorage.removeItem("teles3_secretKey");
+          sessionStorage.removeItem("teles3_region");
+          sessionStorage.removeItem("teles3_bucket");
+          document.querySelector("#secretKey").value = "";
+          alert("Đã xóa thông tin cấu hình đã lưu!");
+        } catch (e) {
+          alert("Lỗi khi xóa cấu hình: " + e.message);
+        }
       });
 
       // Tab switching
@@ -773,7 +797,9 @@
             chip.classList.add("active");
             document.querySelector("#bucket").value = b.name;
             currentBucketLabel.textContent = b.name;
-            sessionStorage.setItem("teles3_bucket", b.name);
+            try {
+              localStorage.setItem("teles3_bucket", b.name);
+            } catch {}
             actions["list-objects"]();
           };
           bucketChips.appendChild(chip);
