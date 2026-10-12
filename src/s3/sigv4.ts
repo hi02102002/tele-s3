@@ -22,6 +22,11 @@ export type AuthContext = {
 
 type VerifyOptions = {
   region: string
+  /**
+   * Verify the signature against this method instead of `request.method`.
+   * Used when a proxy rewrote the method (e.g. Cloudflare HEAD -> GET).
+   */
+  method?: string
   rawTarget?: string
   canonicalHost?: string
   recoverMissingContentLength?: boolean
@@ -98,7 +103,7 @@ export async function verifySigV4(
     canonicalHeaderOverrides,
   )
   const canonicalRequest = [
-    request.method.toUpperCase(),
+    (options.method ?? request.method).toUpperCase(),
     canonicalizePath(rawPath),
     canonicalQuery,
     canonicalHeaders,

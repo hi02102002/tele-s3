@@ -160,7 +160,7 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
       return
     }
 
-    const auth = await verifySigV4(c.req.raw, {
+    const verifyOptions = {
       region: config.s3.region,
       rawTarget: c.get('rawTarget'),
       ...(config.isVercel
@@ -171,8 +171,34 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
             recoverMissingContentLength: true,
           }
         : {}),
-      getCredential: (accessKey) => catalog.getCredential(accessKey),
-    })
+      getCredential: (accessKey: string) => catalog.getCredential(accessKey),
+    }
+
+    let auth: AuthContext
+    try {
+      auth = await verifySigV4(c.req.raw, verifyOptions)
+    } catch (error) {
+      // Caching proxies such as Cloudflare forward HEAD requests for cacheable
+      // paths (e.g. *.jpg) as GET, which breaks the HEAD signature. Accept it
+      // for header-signed requests only: that caller holds the secret key and
+      // could sign the GET itself, so serving the GET grants nothing new (the
+      // proxy drops the body when answering the HEAD). A presigned HEAD URL
+      // must not turn into a download link, so it stays rejected.
+      if (
+        c.req.raw.method !== 'GET' ||
+        !c.req.raw.headers.has('authorization') ||
+        !(error instanceof S3Error) ||
+        error.code !== 'SignatureDoesNotMatch'
+      ) {
+        throw error
+      }
+      auth = await verifySigV4(c.req.raw, {
+        ...verifyOptions,
+        method: 'HEAD',
+      }).catch(() => {
+        throw error
+      })
+    }
     c.set('auth', auth)
     await next()
   })
@@ -676,10 +702,14 @@ function objectResponseHeaders(
     'content-language',
     queryValue(query, 'response-content-language') ?? object.contentLanguage,
   )
-  setOptionalHeader(
-    headers,
+  // Objects are private and reached through signed URLs: unless the object
+  // says otherwise, keep shared caches (e.g. Cloudflare) from serving them
+  // past the URL's expiry or after the object is replaced or deleted.
+  headers.set(
     'cache-control',
-    queryValue(query, 'response-cache-control') ?? object.cacheControl,
+    queryValue(query, 'response-cache-control') ??
+      object.cacheControl ??
+      'private',
   )
   const expiresOverride = queryValue(query, 'response-expires')
   setOptionalHeader(

@@ -355,6 +355,85 @@ describe.sequential('S3 SDK compatibility', () => {
     await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
   })
 
+  it('accepts header-signed HEAD requests that a proxy rewrote to GET', async () => {
+    const key = 'proxied/photo.jpg'
+    const body = Buffer.from('jpeg bytes')
+    await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: key,
+        Body: body,
+        ContentType: 'image/jpeg',
+      }),
+    )
+
+    // Cloudflare forwards HEAD for cacheable paths as GET after signing.
+    const proxiedClient = new S3Client({
+      endpoint,
+      region: 'us-east-1',
+      forcePathStyle: true,
+      credentials: { accessKeyId: ACCESS_KEY, secretAccessKey: SECRET_KEY },
+    })
+    proxiedClient.middlewareStack.add(
+      (next) => async (args) => {
+        const request = args.request as { method?: string }
+        if (request.method === 'HEAD') request.method = 'GET'
+        return next(args)
+      },
+      { step: 'deserialize', priority: 'low' },
+    )
+    const head = await proxiedClient.send(
+      new HeadObjectCommand({ Bucket: BUCKET, Key: key }),
+    )
+    expect(head.ContentLength).toBe(body.byteLength)
+    expect(head.ContentType).toBe('image/jpeg')
+    proxiedClient.destroy()
+
+    // A presigned HEAD URL must not become a download link.
+    const headUrl = await getSignedUrl(
+      client,
+      new HeadObjectCommand({ Bucket: BUCKET, Key: key }),
+      { expiresIn: 60 },
+    )
+    const presignedAsGet = await fetch(headUrl, { method: 'GET' })
+    expect(presignedAsGet.status).toBe(403)
+    expect(await presignedAsGet.text()).toContain('SignatureDoesNotMatch')
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }))
+  })
+
+  it('marks object responses private unless the object sets Cache-Control', async () => {
+    const plainKey = 'cache/plain.jpg'
+    const cachedKey = 'cache/public.jpg'
+    await client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: plainKey, Body: 'a' }),
+    )
+    await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: cachedKey,
+        Body: 'b',
+        CacheControl: 'public, max-age=60',
+      }),
+    )
+
+    const plain = await client.send(
+      new GetObjectCommand({ Bucket: BUCKET, Key: plainKey }),
+    )
+    expect(plain.CacheControl).toBe('private')
+    const head = await client.send(
+      new HeadObjectCommand({ Bucket: BUCKET, Key: plainKey }),
+    )
+    expect(head.CacheControl).toBe('private')
+    const cached = await client.send(
+      new GetObjectCommand({ Bucket: BUCKET, Key: cachedKey }),
+    )
+    expect(cached.CacheControl).toBe('public, max-age=60')
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: plainKey }))
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: cachedKey }))
+  })
+
   it('decodes SigV4 aws-chunked request streams', async () => {
     const key = 'unknown-length-stream.txt'
     const chunks = [Buffer.from('unknown '), Buffer.from('length '), Buffer.from('stream')]
