@@ -11,6 +11,7 @@ import {
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   HeadObjectCommand,
   ListBucketsCommand,
   ListObjectsV2Command,
@@ -162,14 +163,29 @@ describe.sequential('S3 SDK compatibility', () => {
     expect(listed.Buckets?.map((bucket) => bucket.Name)).toContain(BUCKET)
   })
 
-  it('automatically creates a missing bucket on demand when listing objects', async () => {
+  it('does not create a missing bucket on read-only requests', async () => {
+    const probeBucket = 'probe-missing-bucket'
+    await expect(
+      client.send(new HeadBucketCommand({ Bucket: probeBucket })),
+    ).rejects.toMatchObject({ $metadata: { httpStatusCode: 404 } })
+    await expect(
+      client.send(new ListObjectsV2Command({ Bucket: probeBucket })),
+    ).rejects.toMatchObject({ name: 'NoSuchBucket' })
+    await expect(
+      client.send(new GetObjectCommand({ Bucket: probeBucket, Key: 'k' })),
+    ).rejects.toMatchObject({ name: 'NoSuchBucket' })
+    const allBuckets = await client.send(new ListBucketsCommand({}))
+    expect(allBuckets.Buckets?.map((b) => b.Name)).not.toContain(probeBucket)
+  })
+
+  it('automatically creates a missing bucket on demand when writing an object', async () => {
     const autoBucket = 'auto-created-bucket'
-    const listed = await client.send(
-      new ListObjectsV2Command({ Bucket: autoBucket }),
+    await client.send(
+      new PutObjectCommand({ Bucket: autoBucket, Key: 'k', Body: 'x' }),
     )
-    expect(listed.KeyCount).toBe(0)
     const allBuckets = await client.send(new ListBucketsCommand({}))
     expect(allBuckets.Buckets?.map((b) => b.Name)).toContain(autoBucket)
+    await client.send(new DeleteObjectCommand({ Bucket: autoBucket, Key: 'k' }))
     await client.send(new DeleteBucketCommand({ Bucket: autoBucket }))
   })
 

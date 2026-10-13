@@ -324,6 +324,7 @@ async function handleBucketRequest(
     bucketName,
     auth.ownerId,
     config.s3.region,
+    false,
   )
   if (c.req.method === 'HEAD') {
     assertOnlyOperationQuery(query, [])
@@ -408,14 +409,19 @@ async function handleObjectRequest(
 ): Promise<Response> {
   const { catalog, config, objects } = dependencies
   const auth = c.get('auth')
+  const uploadId = queryValue(query, 'uploadId')
+  const hasUploads = hasQuery(query, 'uploads')
+  // Only writes that start a new object may create a missing bucket. Reads,
+  // deletes, and existence checks must report NoSuchBucket, otherwise clients
+  // probing random bucket names leave empty buckets behind.
   const bucket = await requireOwnedBucket(
     catalog,
     bucketName,
     auth.ownerId,
     config.s3.region,
+    (c.req.method === 'PUT' && uploadId === undefined) ||
+      (c.req.method === 'POST' && hasUploads),
   )
-  const uploadId = queryValue(query, 'uploadId')
-  const hasUploads = hasQuery(query, 'uploads')
   const partNumber = queryValue(query, 'partNumber')
 
   const allowedQueryByMethod: Record<string, string[]> = {
@@ -1111,9 +1117,13 @@ async function requireOwnedBucket(
   bucketName: string,
   ownerId: string,
   region: string,
+  createIfMissing: boolean,
 ): Promise<BucketRow> {
   let bucket = await catalog.getBucket(bucketName)
   if (bucket === null) {
+    if (!createIfMissing) {
+      throw errors.noSuchBucket(bucketName)
+    }
     bucket = await catalog.createBucket(bucketName, region, ownerId)
   } else if (bucket.ownerId !== ownerId) {
     throw errors.accessDenied()
