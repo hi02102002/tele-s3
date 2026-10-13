@@ -393,7 +393,11 @@ function buildCanonicalHeaders(
           ? (request.headers.get(name) ?? requestUrl.host)
           : request.headers.get(name))
       if (value === null) {
-        throw errors.signatureMismatch()
+        // Typically a caching proxy (e.g. Cloudflare on a cache MISS) dropping
+        // a signed header such as Range before forwarding the request.
+        throw errors.signatureMismatch(
+          `The signed header '${name}' is missing from the request; a proxy in front of TeleS3 may have removed it.`,
+        )
       }
       return `${name}:${normalizeHeaderValue(value)}`
     })

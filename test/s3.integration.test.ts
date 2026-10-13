@@ -5,6 +5,7 @@ import { Readable } from 'node:stream'
 import { serve, type ServerType } from '@hono/node-server'
 import {
   CompleteMultipartUploadCommand,
+  CopyObjectCommand,
   CreateBucketCommand,
   CreateMultipartUploadCommand,
   DeleteBucketCommand,
@@ -602,6 +603,124 @@ describe.sequential('S3 SDK compatibility', () => {
     const xml = await response.text()
     expect(xml).toContain('<Code>SignatureDoesNotMatch</Code>')
     expect(xml).not.toContain('Streaming payload modes require aws-chunked')
+  })
+
+  it('copies an object into new chunks that outlive the source', async () => {
+    const body = new Uint8Array(3 * 1024 * 1024 + 17).map((_, index) => index % 251)
+    const put = await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: 'copy/source.jpg',
+        Body: body,
+        ContentType: 'image/jpeg',
+        Metadata: { origin: 'camera' },
+      }),
+    )
+
+    const copied = await client.send(
+      new CopyObjectCommand({
+        Bucket: BUCKET,
+        Key: 'copy/target.jpg',
+        CopySource: `${BUCKET}/copy/source.jpg`,
+      }),
+    )
+    expect(copied.CopyObjectResult?.ETag).toBe(put.ETag)
+    expect(copied.CopyObjectResult?.LastModified).toBeInstanceOf(Date)
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'copy/source.jpg' }))
+    // Source chunks become garbage immediately (grace 0); the copy must not share them.
+    await new GarbageCollector(catalog, blobStore, () => false, new Logger('error'), 1).runOnce()
+
+    const read = await client.send(
+      new GetObjectCommand({ Bucket: BUCKET, Key: 'copy/target.jpg' }),
+    )
+    expect(read.ContentType).toBe('image/jpeg')
+    expect(read.Metadata).toEqual({ origin: 'camera' })
+    expect(Buffer.from(await read.Body!.transformToByteArray()).equals(Buffer.from(body))).toBe(true)
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'copy/target.jpg' }))
+  })
+
+  it('replaces headers on copy when the metadata directive is REPLACE', async () => {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: 'copy/replace-source.txt',
+        Body: 'hello copy',
+        ContentType: 'text/plain',
+        Metadata: { stale: 'yes' },
+      }),
+    )
+    await client.send(
+      new CopyObjectCommand({
+        Bucket: BUCKET,
+        Key: 'copy/replace-target.txt',
+        CopySource: encodeURIComponent(`${BUCKET}/copy/replace-source.txt`),
+        MetadataDirective: 'REPLACE',
+        ContentType: 'application/octet-stream',
+        Metadata: { fresh: 'yes' },
+      }),
+    )
+    const head = await client.send(
+      new HeadObjectCommand({ Bucket: BUCKET, Key: 'copy/replace-target.txt' }),
+    )
+    expect(head.ContentType).toBe('application/octet-stream')
+    expect(head.Metadata).toEqual({ fresh: 'yes' })
+    expect(head.ContentLength).toBe('hello copy'.length)
+
+    await client.send(
+      new DeleteObjectsCommand({
+        Bucket: BUCKET,
+        Delete: {
+          Objects: [{ Key: 'copy/replace-source.txt' }, { Key: 'copy/replace-target.txt' }],
+        },
+      }),
+    )
+  })
+
+  it('rejects invalid copy requests', async () => {
+    await expect(
+      client.send(
+        new CopyObjectCommand({
+          Bucket: BUCKET,
+          Key: 'copy/missing-target.txt',
+          CopySource: `${BUCKET}/copy/does-not-exist.txt`,
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'NoSuchKey' })
+
+    await client.send(
+      new PutObjectCommand({ Bucket: BUCKET, Key: 'copy/self.txt', Body: 'self' }),
+    )
+    await expect(
+      client.send(
+        new CopyObjectCommand({
+          Bucket: BUCKET,
+          Key: 'copy/self.txt',
+          CopySource: `${BUCKET}/copy/self.txt`,
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'InvalidRequest' })
+    await expect(
+      client.send(
+        new CopyObjectCommand({
+          Bucket: BUCKET,
+          Key: 'copy/versioned.txt',
+          CopySource: `${BUCKET}/copy/self.txt?versionId=abc`,
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'NotImplemented' })
+    await expect(
+      client.send(
+        new CopyObjectCommand({
+          Bucket: BUCKET,
+          Key: 'copy/other-bucket.txt',
+          CopySource: 'bucket-that-does-not-exist/copy/self.txt',
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'NoSuchBucket' })
+
+    await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'copy/self.txt' }))
   })
 
   it('deletes the empty bucket', async () => {

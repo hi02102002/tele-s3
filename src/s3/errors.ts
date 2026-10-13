@@ -33,11 +33,13 @@ export const errors = {
       400,
       'The provided token is malformed or otherwise invalid.',
     ),
-  signatureMismatch: () =>
+  signatureMismatch: (
+    message = 'The request signature we calculated does not match the signature you provided.',
+  ) =>
     new S3Error(
       'SignatureDoesNotMatch',
       403,
-      'The request signature we calculated does not match the signature you provided.',
+      message,
     ),
   requestTimeTooSkewed: () =>
     new S3Error(

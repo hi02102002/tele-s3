@@ -137,6 +137,15 @@ export function initiateMultipartXml(bucket: string, key: string, uploadId: stri
   ].join('')
 }
 
+export function copyObjectXml(etag: string, lastModified: Date): string {
+  return [
+    '<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">',
+    `<LastModified>${lastModified.toISOString()}</LastModified>`,
+    `<ETag>&quot;${escapeXml(etag)}&quot;</ETag>`,
+    '</CopyObjectResult>',
+  ].join('')
+}
+
 export function completeMultipartXml(
   location: string,
   bucket: string,

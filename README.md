@@ -37,6 +37,9 @@ overlapping chunk before returning bytes, including for S3 range requests.
 - `GetBucketLocation`
 - `PutObject`, `GetObject`, `HeadObject`, `DeleteObject`
 - `DeleteObjects`
+- `CopyObject` within the same owner's buckets, with `COPY` or `REPLACE`
+  metadata directives (the copy gets its own Telegram chunks; `x-amz-copy-source-if-*`
+  conditions and version IDs are not supported)
 - `ListObjectsV2` with prefix, delimiter, pagination, `start-after`, URL encoding,
   and owner output
 - Single byte ranges, `If-*` read conditions, `If-Range`, object metadata, and
@@ -48,10 +51,18 @@ overlapping chunk before returning bytes, including for S3 range requests.
   `PutObject`, `UploadPart`, and signed control requests
 
 Not implemented: ACLs, policies, versioning, tagging, lifecycle, object lock,
-server-side encryption, browser POST policies, CopyObject, ListMultipartUploads,
+server-side encryption, browser POST policies, UploadPartCopy, ListMultipartUploads,
 multipart composite checksums, SigV4A, and multiple byte ranges. Requests that
 claim one of these unsupported features are rejected instead of silently
 returning success.
+
+### Behind Cloudflare
+
+Do not let Cloudflare cache the S3 hostname. On a cache MISS for a cache-eligible
+request, Cloudflare strips the signed `Range` header (the request then fails with
+`SignatureDoesNotMatch`, naming the missing header) and turns `HEAD` into `GET`
+(clients see `Content-Length` missing on the first `HEAD`). Add a Cache Rule
+for the hostname with **Cache eligibility: Bypass cache**.
 
 ## Requirements
 

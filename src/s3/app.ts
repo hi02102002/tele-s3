@@ -9,7 +9,11 @@ import type { BucketRow, ObjectRow } from '../db/schema.js'
 import type { Logger } from '../logger.js'
 import type { Catalog } from '../storage/catalog.js'
 import type { GarbageCollector } from '../storage/garbage-collector.js'
-import type { ObjectService, UploadChecks } from '../storage/object-service.js'
+import {
+  headersFromObject,
+  type ObjectService,
+  type UploadChecks,
+} from '../storage/object-service.js'
 import type { ObjectHeaders } from '../storage/types.js'
 import { decodeAwsChunkedBody } from './aws-chunked.js'
 import { crc32Base64, crc64NvmeBase64 } from './checksums.js'
@@ -25,6 +29,7 @@ import {
 import {
   bucketLocationXml,
   completeMultipartXml,
+  copyObjectXml,
   deleteObjectsXml,
   initiateMultipartXml,
   listBucketsXml,
@@ -564,7 +569,13 @@ async function handleObjectRequest(
   }
 
   if (c.req.header('x-amz-copy-source') !== undefined) {
-    throw errors.notImplemented('CopyObject is not implemented.')
+    if (c.req.method !== 'PUT') {
+      throw errors.invalidRequest('x-amz-copy-source is only valid on PUT requests.')
+    }
+    return copyObject(c, query, bucket, key, dependencies)
+  }
+  if (c.req.header('x-amz-metadata-directive') !== undefined) {
+    throw errors.invalidArgument('x-amz-metadata-directive requires x-amz-copy-source.')
   }
 
   switch (c.req.method) {
@@ -637,6 +648,87 @@ async function putObject(
     status: 200,
     headers: responseHeaders,
   })
+}
+
+async function copyObject(
+  c: Context<AppEnv>,
+  query: Array<[string, string]>,
+  bucket: BucketRow,
+  key: string,
+  dependencies: S3AppDependencies,
+): Promise<Response> {
+  const { catalog, config, objects } = dependencies
+  const auth = c.get('auth')
+  const source = parseCopySource(c.req.header('x-amz-copy-source')!)
+  const directive = (c.req.header('x-amz-metadata-directive') ?? 'COPY').toUpperCase()
+  if (directive !== 'COPY' && directive !== 'REPLACE') {
+    throw errors.invalidArgument('x-amz-metadata-directive must be COPY or REPLACE.')
+  }
+
+  validateBucketName(source.bucket)
+  validateObjectKey(source.key)
+  const sourceBucket =
+    source.bucket === bucket.name
+      ? bucket
+      : await requireOwnedBucket(catalog, source.bucket, auth.ownerId, config.s3.region, false)
+  if (sourceBucket.id === bucket.id && source.key === key && directive === 'COPY') {
+    throw errors.invalidRequest(
+      'This copy request is illegal because it is trying to copy an object to itself without changing the object\'s metadata.',
+    )
+  }
+
+  await checkWritePreconditions(
+    catalog,
+    bucket.id,
+    key,
+    c.req.header('if-match'),
+    c.req.header('if-none-match'),
+  )
+
+  // Telegram chunks are not reference-counted (deleting an object queues its
+  // chunks for garbage collection), so the copy gets its own chunks instead of
+  // sharing the source's.
+  const stored = await objects.loadObject(sourceBucket.id, sourceBucket.name, source.key)
+  const headers =
+    directive === 'COPY'
+      ? headersFromObject(stored.object)
+      : objectHeadersFromRequest(c.req.raw.headers, undefined, query)
+  const read = objects.openStoredObject(stored)
+  const result = await objects.putObject(
+    { bucketId: bucket.id, key, ...headers },
+    read.body,
+    { contentLength: stored.object.size },
+    {
+      ...(c.req.header('if-match') === undefined
+        ? {}
+        : { ifMatch: c.req.header('if-match')! }),
+      ...(c.req.header('if-none-match') === undefined
+        ? {}
+        : { ifNoneMatch: c.req.header('if-none-match')! }),
+    },
+  )
+
+  const copied = await objects.headObject(bucket.id, bucket.name, key)
+  return xmlResponse(copyObjectXml(result.etag, copied.updatedAt))
+}
+
+function parseCopySource(value: string): { bucket: string; key: string } {
+  const queryIndex = value.indexOf('?')
+  if (queryIndex !== -1) {
+    throw errors.notImplemented('Copying a specific object version is not supported.')
+  }
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(value)
+  } catch {
+    throw errors.invalidArgument('x-amz-copy-source contains an invalid percent escape.')
+  }
+  const path = decoded.startsWith('/') ? decoded.slice(1) : decoded
+  const separator = path.indexOf('/')
+  if (separator <= 0 || separator === path.length - 1) {
+    throw errors.invalidArgument('x-amz-copy-source must be in the form bucket/key.')
+  }
+  return { bucket: path.slice(0, separator), key: path.slice(separator + 1) }
 }
 
 async function getOrHeadObject(
@@ -1070,7 +1162,9 @@ function rejectUnsupportedS3Headers(headers: Headers): void {
     'x-amz-checksum-mode',
     'x-amz-checksum-sha256',
     'x-amz-content-sha256',
+    'x-amz-copy-source',
     'x-amz-date',
+    'x-amz-metadata-directive',
     'x-amz-decoded-content-length',
     'x-amz-sdk-checksum-algorithm',
     'x-amz-trailer',
