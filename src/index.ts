@@ -98,8 +98,20 @@ main().catch((error: unknown) => {
       level: 'error',
       message: 'TeleS3 failed to start',
       error: error instanceof Error ? error.message : String(error),
+      causes: errorCauses(error),
       stack: error instanceof Error ? error.stack : undefined,
     }),
   )
   process.exitCode = 1
 })
+
+/** Drizzle wraps driver errors; the underlying reason lives in `cause`. */
+function errorCauses(error: unknown): string[] {
+  const causes: string[] = []
+  let current = error instanceof Error ? error.cause : undefined
+  while (current !== undefined && causes.length < 5) {
+    causes.push(current instanceof Error ? current.message : String(current))
+    current = current instanceof Error ? current.cause : undefined
+  }
+  return causes
+}
