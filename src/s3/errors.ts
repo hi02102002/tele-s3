@@ -20,7 +20,8 @@ export function asS3Error(error: unknown): S3Error {
 }
 
 export const errors = {
-  accessDenied: () => new S3Error('AccessDenied', 403, 'Access Denied.'),
+  accessDenied: (message = 'Access Denied.') =>
+    new S3Error('AccessDenied', 403, message),
   invalidAccessKey: () =>
     new S3Error(
       'InvalidAccessKeyId',

@@ -21,6 +21,7 @@ import {
   S3Client,
   UploadPartCommand,
 } from '@aws-sdk/client-s3'
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -36,6 +37,7 @@ import type { BlobStore, UploadedBlob } from '../src/telegram/blob-store.js'
 const ACCESS_KEY = 'integration-key'
 const SECRET_KEY = 'integration-secret-key-at-least-32-characters'
 const BUCKET = 'integration-bucket'
+const ALLOWED_ORIGIN = 'http://app.example'
 
 class MemoryBlobStore implements BlobStore {
   readonly blobs = new Map<string, Uint8Array>()
@@ -91,6 +93,8 @@ describe.sequential('S3 SDK compatibility', () => {
         region: 'us-east-1',
         accessKey: ACCESS_KEY,
         secretKey: SECRET_KEY,
+        corsAllowedOrigins: [ALLOWED_ORIGIN],
+        postObjectMaxBytes: 1024 * 1024,
       },
       telegram: {
         botToken: 'test',
@@ -721,6 +725,158 @@ describe.sequential('S3 SDK compatibility', () => {
     ).rejects.toMatchObject({ name: 'NoSuchBucket' })
 
     await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'copy/self.txt' }))
+  })
+
+  describe('browser form uploads (POST Object)', () => {
+    const signForm = (key: string, maxSize = 64) =>
+      createPresignedPost(client, {
+        Bucket: BUCKET,
+        Key: key,
+        Conditions: [
+          ['content-length-range', 1, maxSize],
+          ['eq', '$Content-Type', 'text/markdown'],
+        ],
+        Fields: { 'Content-Type': 'text/markdown' },
+        Expires: 600,
+      })
+
+    const postForm = (
+      target: { url: string; fields: Record<string, string> },
+      body: string,
+      { extra = {}, origin }: { extra?: Record<string, string>; origin?: string } = {},
+    ) => {
+      const form = new FormData()
+      for (const [name, value] of Object.entries({ ...target.fields, ...extra })) {
+        form.append(name, value)
+      }
+      form.append('file', new Blob([body], { type: 'text/markdown' }), 'notes.md')
+      return fetch(target.url, {
+        method: 'POST',
+        body: form,
+        headers: origin === undefined ? {} : { origin },
+      })
+    }
+
+    const errorCode = async (response: Response) =>
+      /<Code>([^<]+)<\/Code>/.exec(await response.text())?.[1]
+
+    it('stores a file posted with a signed policy', async () => {
+      const target = await signForm('posted/notes.md')
+
+      const response = await postForm(target, '# Notes', { origin: ALLOWED_ORIGIN })
+
+      expect(response.status).toBe(204)
+      expect(response.headers.get('etag')).toMatch(/^".+"$/)
+      expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
+      const stored = await client.send(
+        new GetObjectCommand({ Bucket: BUCKET, Key: 'posted/notes.md' }),
+      )
+      expect(stored.ContentType).toBe('text/markdown')
+      expect(await stored.Body?.transformToString()).toBe('# Notes')
+      await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'posted/notes.md' }))
+    })
+
+    it('answers 201 with a PostResponse when the form asks for it', async () => {
+      const target = await createPresignedPost(client, {
+        Bucket: BUCKET,
+        Key: 'posted/created.md',
+        Conditions: [['eq', '$success_action_status', '201']],
+        Fields: { success_action_status: '201' },
+      })
+
+      const response = await postForm(target, 'created')
+
+      expect(response.status).toBe(201)
+      expect(await response.text()).toContain('<Key>posted/created.md</Key>')
+      await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'posted/created.md' }))
+    })
+
+    it.each([
+      ['a file over content-length-range', { body: 'x'.repeat(65) }, 400, 'EntityTooLarge'],
+      ['a changed key', { extra: { key: 'posted/other.md' } }, 403, 'AccessDenied'],
+      ['another content type', { extra: { 'Content-Type': 'text/html' } }, 403, 'AccessDenied'],
+      ['a field the policy does not cover', { extra: { 'x-amz-meta-owner': 'eve' } }, 403, 'AccessDenied'],
+      ['a forged signature', { extra: { 'X-Amz-Signature': '0'.repeat(64) } }, 403, 'SignatureDoesNotMatch'],
+    ] as const)('refuses %s and stores nothing', async (_, change, status, code) => {
+      const target = await signForm('posted/refused.md')
+
+      const response = await postForm(
+        target,
+        'body' in change ? change.body : 'fine',
+        'extra' in change ? { extra: change.extra } : {},
+      )
+
+      expect(response.status).toBe(status)
+      expect(await errorCode(response)).toBe(code)
+      for (const key of ['posted/refused.md', 'posted/other.md']) {
+        await expect(
+          client.send(new HeadObjectCommand({ Bucket: BUCKET, Key: key })),
+        ).rejects.toMatchObject({ name: 'NotFound' })
+      }
+    })
+
+    it('refuses an expired policy', async () => {
+      const target = await createPresignedPost(client, {
+        Bucket: BUCKET,
+        Key: 'posted/expired.md',
+        Expires: -60,
+      })
+
+      const response = await postForm(target, 'late')
+
+      expect(response.status).toBe(403)
+      expect(await errorCode(response)).toBe('AccessDenied')
+    })
+
+    it('refuses a body over the configured POST limit before reading it', async () => {
+      const target = await signForm('posted/huge.md', 4 * 1024 * 1024)
+
+      const response = await postForm(target, 'x'.repeat(1024 * 1024 + 1))
+
+      expect(response.status).toBe(400)
+      expect(await errorCode(response)).toBe('EntityTooLarge')
+    })
+  })
+
+  describe('CORS', () => {
+    it('answers a preflight from an allowed origin without credentials', async () => {
+      const response = await fetch(`${endpoint}/${BUCKET}`, {
+        method: 'OPTIONS',
+        headers: {
+          origin: ALLOWED_ORIGIN,
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': 'content-type',
+        },
+      })
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
+      expect(response.headers.get('access-control-allow-methods')).toContain('POST')
+      expect(response.headers.get('access-control-allow-headers')).toBe('content-type')
+    })
+
+    it('refuses a preflight from another origin', async () => {
+      const response = await fetch(`${endpoint}/${BUCKET}`, {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'http://evil.example',
+          'access-control-request-method': 'POST',
+        },
+      })
+
+      expect(response.status).toBe(403)
+      expect(response.headers.get('access-control-allow-origin')).toBeNull()
+    })
+
+    it('lets an allowed origin read error responses too', async () => {
+      const response = await fetch(`${endpoint}/${BUCKET}/missing.txt`, {
+        headers: { origin: ALLOWED_ORIGIN },
+      })
+
+      expect(response.status).toBe(403)
+      expect(response.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN)
+      expect(response.headers.get('access-control-expose-headers')).toContain('ETag')
+    })
   })
 
   it('deletes the empty bucket', async () => {

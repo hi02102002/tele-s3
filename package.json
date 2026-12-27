@@ -30,6 +30,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.943.0",
+    "@aws-sdk/s3-presigned-post": "3.1090.0",
     "@aws-sdk/s3-request-presigner": "^3.943.0",
     "@types/node": "^24.10.1",
     "drizzle-kit": "^0.31.8",
