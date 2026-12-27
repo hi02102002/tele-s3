@@ -49,9 +49,17 @@ overlapping chunk before returning bytes, including for S3 range requests.
   unsigned `aws-chunked` uploads with CRC32, CRC64NVME, or SHA-256 trailers
 - Flexible CRC32, CRC64NVME, and SHA-256 request checksum validation for
   `PutObject`, `UploadPart`, and signed control requests
+- Browser form uploads (`POST Object`) signed with a SigV4 POST policy: the
+  signature, expiration, `eq`, `starts-with`, exact-match and
+  `content-length-range` conditions are enforced, and a form field the policy
+  doesn't cover is refused. Only the `private` ACL is accepted. The form is read
+  into memory, up to `POST_OBJECT_MAX_BYTES`
+- CORS for the origins in `CORS_ALLOWED_ORIGINS`: preflights are answered without
+  credentials, and every response to an allowed origin, errors included, carries
+  `Access-Control-Allow-Origin` and exposes `ETag`
 
 Not implemented: ACLs, policies, versioning, tagging, lifecycle, object lock,
-server-side encryption, browser POST policies, UploadPartCopy, ListMultipartUploads,
+server-side encryption, UploadPartCopy, ListMultipartUploads,
 multipart composite checksums, SigV4A, and multiple byte ranges. Requests that
 claim one of these unsupported features are rejected instead of silently
 returning success.
@@ -130,6 +138,8 @@ does not persist the secret key.
 | `CRON_SECRET` | unset | Secret of at least 16 characters protecting the Vercel cleanup cron |
 | `S3_REGION` | `us-east-1` | Region accepted by SigV4 |
 | `S3_DOMAIN` | unset | Optional virtual-host base domain |
+| `CORS_ALLOWED_ORIGINS` | unset | Comma-separated browser origins allowed to call the API (`*` for any); unset turns CORS off |
+| `POST_OBJECT_MAX_BYTES` | `104857600` | Largest browser form upload body, read into memory |
 | `TELEGRAM_CHAT_ID` | required | Target Telegram channel or supergroup chat ID |
 | `TELEGRAM_TOPIC_ID` | unset | Optional target topic ID (`message_thread_id`) for forum supergroups |
 | `TELEGRAM_CHUNK_SIZE_BYTES` | `19922944` | Telegram document size; cloud mode must remain at or below 19 MiB |

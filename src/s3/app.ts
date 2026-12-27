@@ -17,8 +17,20 @@ import {
 import type { ObjectHeaders } from '../storage/types.js'
 import { decodeAwsChunkedBody } from './aws-chunked.js'
 import { crc32Base64, crc64NvmeBase64 } from './checksums.js'
+import {
+  allowedOrigin,
+  applyCorsHeaders,
+  isPreflight,
+  preflightResponse,
+} from './cors.js'
 import { asS3Error, errors, S3Error } from './errors.js'
 import { listObjects } from './listing.js'
+import {
+  headersFromForm,
+  isPostObjectRequest,
+  readPostObjectForm,
+  verifyPostPolicy,
+} from './post-object.js'
 import {
   parseRawQuery,
   queryValue,
@@ -38,6 +50,7 @@ import {
   parseCompleteMultipartXml,
   parseCreateBucketRegion,
   parseDeleteObjectsXml,
+  postResponseXml,
   s3ErrorResponse,
   xmlResponse,
 } from './xml.js'
@@ -135,7 +148,11 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
     c.set('requestId', requestId)
 
     try {
-      await next()
+      if (isPreflight(c.req.raw)) {
+        c.res = preflightResponse(c.req.raw, config.s3.corsAllowedOrigins)
+      } else {
+        await next()
+      }
     } catch (error) {
       if (!(error instanceof S3Error)) {
         logger.error('Unhandled S3 request error', {
@@ -151,6 +168,10 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
 
     c.res.headers.set('x-amz-request-id', requestId)
     c.res.headers.set('server', 'TeleS3')
+    const origin = allowedOrigin(c.req.header('origin') ?? null, config.s3.corsAllowedOrigins)
+    if (origin !== null) {
+      applyCorsHeaders(c.res.headers, origin)
+    }
     return c.res
   })
 
@@ -161,6 +182,11 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
       rawPath === TEST_PAGE_PATH ||
       rawPath === GARBAGE_COLLECTION_PATH
     ) {
+      await next()
+      return
+    }
+    // A browser form upload carries its signature in the form; postObject verifies it.
+    if (isPostObjectRequest(c.req.raw, splitTarget(c.get('rawTarget')).rawQuery)) {
       await next()
       return
     }
@@ -266,6 +292,13 @@ export function createS3App(dependencies: S3AppDependencies): Hono<AppEnv> {
       c.req.header('host') ?? new URL(c.req.url).host,
       config.s3.domain,
     )
+    if (isPostObjectRequest(c.req.raw, rawQuery)) {
+      if (address.bucket === null || address.key !== null) {
+        throw errors.methodNotAllowed()
+      }
+      validateBucketName(address.bucket)
+      return postObject(c, address.bucket, dependencies)
+    }
     const auth = c.get('auth')
 
     if (address.bucket === null) {
@@ -646,6 +679,54 @@ async function putObject(
   responseHeaders.set('etag', quoteEtag(result.etag))
   return new Response(null, {
     status: 200,
+    headers: responseHeaders,
+  })
+}
+
+/**
+ * S3 POST Object: a browser uploads with a form the key's owner signed. The policy decides
+ * the key, the type and the size; nothing in the request is trusted before it is checked.
+ */
+async function postObject(
+  c: Context<AppEnv>,
+  bucketName: string,
+  dependencies: S3AppDependencies,
+): Promise<Response> {
+  const { catalog, config, objects } = dependencies
+  const form = await readPostObjectForm(c.req.raw, config.s3.postObjectMaxBytes)
+  const { ownerId, key } = await verifyPostPolicy(form, {
+    bucket: bucketName,
+    region: config.s3.region,
+    getCredential: (accessKey) => catalog.getCredential(accessKey),
+  })
+  validateObjectKey(key)
+  const bucket = await requireOwnedBucket(
+    catalog,
+    bucketName,
+    ownerId,
+    config.s3.region,
+    true,
+  )
+  const headers = objectHeadersFromRequest(headersFromForm(form.fields))
+  const result = await objects.putObject(
+    { bucketId: bucket.id, key, ...headers },
+    form.file.stream(),
+    { contentLength: form.file.size },
+  )
+
+  const requestUrl = new URL(c.req.url)
+  const location = `${requestUrl.origin}/${encodeURIComponent(bucket.name)}/${key
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/')}`
+  const etag = quoteEtag(result.etag)
+  const responseHeaders = new Headers({ etag, location })
+  const status = form.fields.get('success_action_status')
+  if (status === '201') {
+    return xmlResponse(postResponseXml(location, bucket.name, key, etag), 201, responseHeaders)
+  }
+  return new Response(null, {
+    status: status === '200' ? 200 : 204,
     headers: responseHeaders,
   })
 }

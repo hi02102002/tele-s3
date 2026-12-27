@@ -269,7 +269,7 @@ function parsePresigned(query: Array<[string, string]>): ParsedAuth {
   }
 }
 
-function parseCredential(value: string): Pick<
+export function parseCredential(value: string): Pick<
   ParsedAuth,
   'accessKey' | 'credentialDate' | 'region' | 'service' | 'terminal'
 > {
@@ -408,7 +408,7 @@ function normalizeHeaderValue(value: string): string {
   return value.trim().replace(/\s+/g, ' ')
 }
 
-function deriveSigningKey(
+export function deriveSigningKey(
   secret: string,
   date: string,
   region: string,
@@ -489,7 +489,7 @@ function parseAmzDate(value: string): Date | null {
   return date
 }
 
-function safeHexEqual(left: string, right: string): boolean {
+export function safeHexEqual(left: string, right: string): boolean {
   if (!/^[a-fA-F0-9]+$/.test(right) || left.length !== right.length) {
     return false
   }

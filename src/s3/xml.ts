@@ -146,6 +146,22 @@ export function copyObjectXml(etag: string, lastModified: Date): string {
   ].join('')
 }
 
+export function postResponseXml(
+  location: string,
+  bucket: string,
+  key: string,
+  quotedEtag: string,
+): string {
+  return [
+    '<PostResponse>',
+    `<Location>${escapeXml(location)}</Location>`,
+    `<Bucket>${escapeXml(bucket)}</Bucket>`,
+    `<Key>${escapeXml(key)}</Key>`,
+    `<ETag>${escapeXml(quotedEtag)}</ETag>`,
+    '</PostResponse>',
+  ].join('')
+}
+
 export function completeMultipartXml(
   location: string,
   bucket: string,

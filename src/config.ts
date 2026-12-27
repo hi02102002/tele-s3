@@ -14,6 +14,14 @@ const envSchema = z.object({
   S3_ACCESS_KEY: z.string().min(3).max(128),
   S3_SECRET_KEY: z.string().min(16),
   S3_DOMAIN: z.string().min(1).optional(),
+  // Comma-separated browser origins allowed to call the API, or * for any. Empty turns CORS off.
+  CORS_ALLOWED_ORIGINS: z.string().default(''),
+  // Browser POST uploads are read into memory, so they get a ceiling of their own.
+  POST_OBJECT_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .default(100 * MIB),
   TELEGRAM_BOT_TOKEN: z.string().min(1),
   TELEGRAM_CHAT_ID: z.string().min(1),
   TELEGRAM_TOPIC_ID: z.coerce.number().int().positive().optional(),
@@ -53,6 +61,8 @@ export type AppConfig = {
     accessKey: string
     secretKey: string
     domain?: string
+    corsAllowedOrigins: string[]
+    postObjectMaxBytes: number
   }
   telegram: {
     botToken: string
@@ -112,6 +122,10 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       accessKey: env.S3_ACCESS_KEY,
       secretKey: env.S3_SECRET_KEY,
       ...(env.S3_DOMAIN === undefined ? {} : { domain: env.S3_DOMAIN }),
+      corsAllowedOrigins: env.CORS_ALLOWED_ORIGINS.split(',')
+        .map((origin) => stripTrailingSlash(origin.trim()))
+        .filter((origin) => origin.length > 0),
+      postObjectMaxBytes: env.POST_OBJECT_MAX_BYTES,
     },
     telegram: {
       botToken: env.TELEGRAM_BOT_TOKEN,
